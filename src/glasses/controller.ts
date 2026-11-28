@@ -1161,16 +1161,49 @@ export class GlassesController {
     }
   }
 
+  /** A message recorded here is recording, held, queued or sending: its destination must not change under it. */
+  private composeLocked() {
+    return this.recorder.busy || this.sending || !!this.hold || !!this.queued
+  }
+
+  /** Switch the machine a new thread starts on, in the same order as the phone's Machines list. */
+  private async cycleComposeMachine(step: number) {
+    const machines = this.fleet.state.machines
+    if (machines.length < 2 || this.composeLocked()) return
+    const at = Math.max(0, machines.findIndex(m => m.id === this.fleet.defaultMachine?.id))
+    await this.fleet.setDefaultMachine(machines[(at + step + machines.length) % machines.length].id)
+    this.composeModel = ''
+    await this.renderCompose()
+    const machine = this.fleet.defaultMachine
+    if (machine && !this.fleet.state.settings.model) {
+      const config = await machine.config().catch(() => null)
+      if (this.fleet.defaultMachine !== machine) return
+      this.composeModel = config?.defaultModel?.model ?? ''
+      if (this.screen === 'compose') await this.renderCompose()
+    }
+  }
+
+  /** The chosen project lives on one machine. On a machine that doesn't have it, start the thread with no project. */
+  private composeProjectId(machine: Machine | undefined) {
+    const id = this.fleet.state.settings.projectId
+    if (id === SCRATCH || !machine) return id
+    const projects = machine.projects()
+    return projects.length && !projects.some(p => p.id === id) ? SCRATCH : id
+  }
+
   private renderCompose() {
     // While a message recorded here waits or sends, show where it will go, not what the phone has changed to.
     const queued = this.queued?.kind === 'new' && this.queued.session === this.composeSession ? this.queued : undefined
     const machine = queued ? this.fleet.machine(queued.machineId) : this.fleet.defaultMachine
     const settings = queued?.settings ?? this.fleet.state.settings
-    const project = settings.projectId === SCRATCH ? 'No project' : machine?.projects().find(p => p.id === settings.projectId)?.title ?? 'Project'
+    // A queued message was normalized against its machine when it was captured; the live view is normalized now.
+    const projectId = queued ? settings.projectId : this.composeProjectId(machine)
+    const project = projectId === SCRATCH ? 'No project' : machine?.projects().find(p => p.id === projectId)?.title ?? 'Project'
+    const multi = this.fleet.state.machines.length > 1
     const model = settings.model || this.composeModel || 'default model'
     const status = this.statusRow(false)
     const body = [
-      `${machine?.record.label ?? '?'}  ·  ${project}`,
+      `${multi ? '< ' : ''}${machine?.record.label ?? '?'}${multi ? ' >' : ''}  ·  ${project}`,
       model,
       '',
       ...(this.composeKind === 'page'
@@ -1179,7 +1212,7 @@ export class GlassesController {
     ].map(line => fitWidth(line, FULL_W - 8)).join('\n')
     return this.draw('compose', [
       { slot: 'head', x: 0, y: rowY(0), w: FULL_W, h: rowsH(1), text: this.composeKind === 'page' ? '+ New page' : '+ New thread', brightness: BRIGHT },
-      { slot: 'status', x: 0, y: rowY(1), w: FULL_W, h: rowsH(1), text: this.recorder.busy || this.sending || this.hold || this.notice ? status.text : 'double tap to go back', brightness: this.recorder.busy || this.sending || this.hold || this.notice ? status.brightness : DIM },
+      { slot: 'status', x: 0, y: rowY(1), w: FULL_W, h: rowsH(1), text: this.recorder.busy || this.sending || this.hold || this.notice ? status.text : multi ? 'swipe to change machine · double tap back' : 'double tap to go back', brightness: this.recorder.busy || this.sending || this.hold || this.notice ? status.brightness : DIM },
       { slot: 'body', x: 0, y: rowY(3), w: FULL_W, h: rowsH(7), text: body, brightness: MID },
     ], this.voiceMenu())
   }
@@ -1382,7 +1415,8 @@ export class GlassesController {
   private voiceTarget(): VoiceTarget | null {
     if (this.screen === 'compose') {
       const machine = this.fleet.defaultMachine
-      const settings = { ...this.fleet.state.settings }
+      // Normalize against the chosen machine before the snapshot: a project from another machine becomes no project.
+      const settings = { ...this.fleet.state.settings, projectId: this.composeProjectId(machine) }
       const project = !machine || settings.projectId === SCRATCH ? '' : machine.projects().find(p => p.id === settings.projectId)?.title ?? ''
       return {
         kind: 'new', machineId: machine?.id, forPage: this.composeKind === 'page', updates: this.composeUpdates,
@@ -1435,6 +1469,7 @@ export class GlassesController {
     const machine = target.machineId ? this.fleet.machine(target.machineId) : undefined
     if (!machine) throw new Error('No T3 machine paired.')
     // Only what was captured when the recording stopped: the phone may have changed project or machine since.
+    // The project was already checked against this machine then (see voiceTarget).
     const { forPage, updates, settings, project } = target
     const stamp = new Date().toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
     const title = forPage ? `Glasses page ${stamp}` : `Glasses ${stamp}`
@@ -1633,6 +1668,7 @@ export class GlassesController {
         void this.renderList()
       } else if (this.screen === 'list') this.moveCursor(up ? -1 : 1)
       else if (this.screen === 'answer' && this.answer) { this.answer.cursor += up ? -1 : 1; void this.renderAnswer() }
+      else if (this.screen === 'compose' && !this.composeLocked()) void this.cycleComposeMachine(up ? -1 : 1)
       else if (this.screen === 'thread') {
         const total = this.chat().length
         this.scroll = up ? scrollOlder(this.scroll, total, THREAD_BODY_ROWS) : scrollNewer(this.scroll, total, THREAD_BODY_ROWS)
