@@ -15,6 +15,7 @@ import { families, limitWarnings, visibleLimits, type LimitAccount } from '../t3
 import { VOICE_ANSWER } from '../t3/send'
 import { SCRATCH } from '../t3/launch'
 import type { Machine, OpenThread } from '../t3/machine'
+import type { ServerConfig } from '../t3/serverConfig'
 import { isBusy } from '../t3/pinned'
 import type { PinnedThread } from '../t3/types'
 import { clipWidth, fitWidth, SAFETY_PX, textWidth, wrapWidth } from './font'
@@ -199,6 +200,12 @@ export class GlassesController {
   private tick = 0
   private levels: string[] = []
   private composeModel = ''
+  /** The server config of the machine the compose screen shows, once loaded (null: it could not be loaded). */
+  private composeConfig: { machineId: string; config: ServerConfig | null } | null = null
+  /** The machine was changed on the glasses since the compose screen opened. */
+  private composeSwitched = false
+  /** Which New thread setting a swipe changes; a tap switches between them. */
+  private composeField: 'machine' | 'project' = 'machine'
   /** The question or approval being answered, and the answers so far. */
   private answer: {
     request: PendingRequest
@@ -1152,13 +1159,41 @@ export class GlassesController {
     this.screen = 'compose'
     this.clearNotice()
     this.composeModel = ''
+    this.composeSwitched = false
+    this.composeField = this.fleet.state.machines.length > 1 ? 'machine' : 'project'
     await this.renderCompose()
+    await this.loadComposeConfig()
+  }
+
+  /**
+   * Loads the default machine's config: its default model for display, and its model list, which decides whether
+   * the saved model can be used there (see composeSettings).
+   */
+  private async loadComposeConfig() {
     const machine = this.fleet.defaultMachine
-    if (machine && !this.fleet.state.settings.model) {
-      const config = await machine.config().catch(() => null)
-      this.composeModel = config?.defaultModel?.model ?? ''
-      if (this.screen === 'compose') await this.renderCompose()
-    }
+    if (!machine) return
+    const config = await machine.config().catch(() => null)
+    if (this.fleet.defaultMachine !== machine) return
+    this.composeConfig = { machineId: machine.id, config }
+    this.composeModel = config?.defaultModel?.model ?? ''
+    if (this.screen === 'compose') await this.renderCompose()
+  }
+
+  /**
+   * The new-thread settings for this machine. The project must be one of its projects (else no project), and the
+   * saved model, chosen on the phone against whichever machine was the default then, is kept only if this
+   * machine offers it; otherwise the server's default model is used. If the machine's model list is unknown
+   * (not loaded yet, or the server would not say), the saved model is kept only when there is one machine or
+   * the machine was not changed on the glasses, as before machines could be picked here.
+   */
+  private composeSettings(machine: Machine | undefined): NewThreadSettings {
+    const settings = { ...this.fleet.state.settings, projectId: this.composeProjectId(machine) }
+    if (!settings.model || !machine) return settings
+    const known = this.composeConfig?.machineId === machine.id ? this.composeConfig.config : null
+    const offered = known
+      ? known.models.some(m => m.instanceId === settings.instanceId && m.slug === settings.model)
+      : this.fleet.state.machines.length < 2 || !this.composeSwitched
+    return offered ? settings : { ...settings, instanceId: '', model: '' }
   }
 
   /** A message recorded here is recording, held, queued or sending: its destination must not change under it. */
@@ -1172,15 +1207,19 @@ export class GlassesController {
     if (machines.length < 2 || this.composeLocked()) return
     const at = Math.max(0, machines.findIndex(m => m.id === this.fleet.defaultMachine?.id))
     await this.fleet.setDefaultMachine(machines[(at + step + machines.length) % machines.length].id)
+    this.composeSwitched = true
     this.composeModel = ''
     await this.renderCompose()
-    const machine = this.fleet.defaultMachine
-    if (machine && !this.fleet.state.settings.model) {
-      const config = await machine.config().catch(() => null)
-      if (this.fleet.defaultMachine !== machine) return
-      this.composeModel = config?.defaultModel?.model ?? ''
-      if (this.screen === 'compose') await this.renderCompose()
-    }
+    await this.loadComposeConfig()
+  }
+
+  /** Step through "No project" and the machine's projects, and save the choice like the phone's Project picker. */
+  private async cycleComposeProject(step: number) {
+    const ids = [SCRATCH, ...(this.fleet.defaultMachine?.projects() ?? []).map(p => p.id)]
+    if (ids.length < 2 || this.composeLocked()) return
+    const at = Math.max(0, ids.indexOf(this.composeProjectId(this.fleet.defaultMachine)))
+    await this.fleet.updateSettings({ projectId: ids[(at + step + ids.length) % ids.length] })
+    if (this.screen === 'compose') await this.renderCompose()
   }
 
   /** The chosen project lives on one machine. On a machine that doesn't have it, start the thread with no project. */
@@ -1195,15 +1234,18 @@ export class GlassesController {
     // While a message recorded here waits or sends, show where it will go, not what the phone has changed to.
     const queued = this.queued?.kind === 'new' && this.queued.session === this.composeSession ? this.queued : undefined
     const machine = queued ? this.fleet.machine(queued.machineId) : this.fleet.defaultMachine
-    const settings = queued?.settings ?? this.fleet.state.settings
     // A queued message was normalized against its machine when it was captured; the live view is normalized now.
-    const projectId = queued ? settings.projectId : this.composeProjectId(machine)
+    const settings = queued?.settings ?? this.composeSettings(machine)
+    const projectId = settings.projectId
     const project = projectId === SCRATCH ? 'No project' : machine?.projects().find(p => p.id === projectId)?.title ?? 'Project'
     const multi = this.fleet.state.machines.length > 1
     const model = settings.model || this.composeModel || 'default model'
     const status = this.statusRow(false)
+    // The setting a swipe changes is marked < like this >; with one machine only the project is shown.
+    const field = (name: string, value: string, on: boolean) => `${name}  ${on ? `< ${value} >` : `  ${value}`}`
     const body = [
-      `${multi ? '< ' : ''}${machine?.record.label ?? '?'}${multi ? ' >' : ''}  ·  ${project}`,
+      ...(multi ? [field('Machine', machine?.record.label ?? '?', this.composeField === 'machine')] : []),
+      field('Project', project, !multi || this.composeField === 'project'),
       model,
       '',
       ...(this.composeKind === 'page'
@@ -1212,7 +1254,7 @@ export class GlassesController {
     ].map(line => fitWidth(line, FULL_W - 8)).join('\n')
     return this.draw('compose', [
       { slot: 'head', x: 0, y: rowY(0), w: FULL_W, h: rowsH(1), text: this.composeKind === 'page' ? '+ New page' : '+ New thread', brightness: BRIGHT },
-      { slot: 'status', x: 0, y: rowY(1), w: FULL_W, h: rowsH(1), text: this.recorder.busy || this.sending || this.hold || this.notice ? status.text : multi ? 'swipe to change machine · double tap back' : 'double tap to go back', brightness: this.recorder.busy || this.sending || this.hold || this.notice ? status.brightness : DIM },
+      { slot: 'status', x: 0, y: rowY(1), w: FULL_W, h: rowsH(1), text: this.recorder.busy || this.sending || this.hold || this.notice ? status.text : multi ? 'swipe to change · tap: machine/project' : 'swipe to change project · double tap back', brightness: this.recorder.busy || this.sending || this.hold || this.notice ? status.brightness : DIM },
       { slot: 'body', x: 0, y: rowY(3), w: FULL_W, h: rowsH(7), text: body, brightness: MID },
     ], this.voiceMenu())
   }
@@ -1415,8 +1457,8 @@ export class GlassesController {
   private voiceTarget(): VoiceTarget | null {
     if (this.screen === 'compose') {
       const machine = this.fleet.defaultMachine
-      // Normalize against the chosen machine before the snapshot: a project from another machine becomes no project.
-      const settings = { ...this.fleet.state.settings, projectId: this.composeProjectId(machine) }
+      // Normalize against the chosen machine before the snapshot: a project or model from another machine is dropped.
+      const settings = this.composeSettings(machine)
       const project = !machine || settings.projectId === SCRATCH ? '' : machine.projects().find(p => p.id === settings.projectId)?.title ?? ''
       return {
         kind: 'new', machineId: machine?.id, forPage: this.composeKind === 'page', updates: this.composeUpdates,
@@ -1647,6 +1689,11 @@ export class GlassesController {
       else if (this.screen === 'list' && this.page && isThreadPage(this.page)) { this.pageTop = 0; void this.renderList() }
       else if (this.screen === 'list') this.openCursor()
       else if (this.screen === 'answer') { if (!this.sending) void this.chooseAnswer() }
+      else if (this.screen === 'compose') {
+        if (this.fleet.state.machines.length < 2 || this.composeLocked()) return
+        this.composeField = this.composeField === 'machine' ? 'project' : 'machine'
+        void this.renderCompose()
+      }
       // Tap in a thread: answer what the agent is asking, or jump back to the newest message.
       else if (this.screen === 'thread') {
         if (this.scroll.following && this.live.requests[0]) void this.openAnswer(this.live.requests[0])
@@ -1668,7 +1715,9 @@ export class GlassesController {
         void this.renderList()
       } else if (this.screen === 'list') this.moveCursor(up ? -1 : 1)
       else if (this.screen === 'answer' && this.answer) { this.answer.cursor += up ? -1 : 1; void this.renderAnswer() }
-      else if (this.screen === 'compose' && !this.composeLocked()) void this.cycleComposeMachine(up ? -1 : 1)
+      else if (this.screen === 'compose' && !this.composeLocked()) {
+        void (this.composeField === 'machine' && this.fleet.state.machines.length > 1 ? this.cycleComposeMachine(up ? -1 : 1) : this.cycleComposeProject(up ? -1 : 1))
+      }
       else if (this.screen === 'thread') {
         const total = this.chat().length
         this.scroll = up ? scrollOlder(this.scroll, total, THREAD_BODY_ROWS) : scrollNewer(this.scroll, total, THREAD_BODY_ROWS)
