@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WAIT_LIMIT_SECONDS } from '../audio/hold'
 import type { Fleet, FleetState, OpenHandler } from '../fleet'
 import { DEFAULT_SETTINGS } from '../settings'
+import type { ServerConfig } from '../t3/serverConfig'
 import type { PinnedThread } from '../t3/types'
 import { GlassesController } from './controller'
 
@@ -49,13 +50,17 @@ function setup(sendDelay = 3) {
     thread: (threadId: string) => (id === 'm1' ? threads.get(threadId) : undefined),
     openThread: () => ({ close() {} }),
     projects: () => projects,
-    config: () => Promise.reject(new Error('offline')),
+    config: () => configs[id] ?? Promise.reject(new Error('offline')),
     sendVoice,
     launch: (input: { settings: { projectId: string; model: string; runtimeMode: string } }) => launch(id, input),
   })
+  /** A machine's server config; by default the server will not say (offline). */
+  const configs: Record<string, Promise<ServerConfig> | undefined> = {}
   const machine = makeMachine('m1', 'Box', [{ id: 'p1', title: 'Project One' }])
   const machine2 = makeMachine('m2', 'Other box', [{ id: 'p2', title: 'Project Two' }])
-  const machines: Record<string, typeof machine> = { m1: machine, m2: machine2 }
+  /** A machine whose project list is empty (not loaded yet). */
+  const machine3 = makeMachine('m3', 'Fresh box', [])
+  const machines: Record<string, typeof machine> = { m1: machine, m2: machine2, m3: machine3 }
   let handler: (event: EvenHubEvent) => void = () => {}
   const bridge = lenient({
     onEvenHubEvent: (fn: (event: EvenHubEvent) => void) => { handler = fn; return () => {} },
@@ -83,6 +88,7 @@ function setup(sendDelay = 3) {
     subscribe: () => () => {},
     setOpenHandler: (fn: OpenHandler) => { openHandler = fn },
     updateSettings: (patch: Partial<FleetState['settings']>) => saveSettings(patch),
+    setDefaultMachine: async (id: string) => { state.defaultMachineId = id },
   }) as unknown as Fleet
   /** Saving settings resolves at once unless a test holds it to act during the save. */
   let saveSettings = async (patch: Partial<FleetState['settings']>) => { state.settings = { ...state.settings, ...patch } }
@@ -111,7 +117,11 @@ function setup(sendDelay = 3) {
     audio: () => send({ audioEvent: { audioPcm: speech() } } as EvenHubEvent),
   }
   return {
-    controller, peek, threads, sendVoice, launch, input, state,
+    controller, peek, threads, sendVoice, launch, input, state, configs,
+    /** Pairs the second machine too, so the compose screen offers a machine picker. */
+    pairSecond() {
+      state.machines = [...state.machines, { id: 'm2', label: 'Other box', host: 'other', link: 'live', error: null, canOperate: true, threadCount: 0 }]
+    },
     holdSettingsSave(during: () => Promise<void>) {
       const save = saveSettings
       saveSettings = async patch => { await during(); await save(patch) }
@@ -341,19 +351,19 @@ describe('a new thread from the compose screen keeps what was set when the recor
     g.state.settings = { ...g.state.settings, ...launchSettings }
     await g.start()
     await g.peek.openCompose('thread')
-    expect(g.peek.sent.get('body')).toContain('Box · Project One')
+    expect(g.peek.sent.get('body')).toContain('Project < Project One >')
     await g.record()
     await g.input.tap()
     g.state.defaultMachineId = 'm2'
     g.state.settings = { ...g.state.settings, projectId: 'p2', model: 'model-two' }
     await g.peek.refresh()
-    expect(g.peek.sent.get('body')).toContain('Box · Project One')
+    expect(g.peek.sent.get('body')).toContain('Project One')
     expect(g.peek.sent.get('body')).toContain('model-one')
     // Cancelled: the screen follows the phone again.
     await g.input.longPress()
     await vi.advanceTimersByTimeAsync(0)
     await g.peek.refresh()
-    expect(g.peek.sent.get('body')).toContain('Other box · Project Two')
+    expect(g.peek.sent.get('body')).toContain('Project Two')
     expect(g.peek.sent.get('body')).toContain('model-two')
     expect(g.launch).not.toHaveBeenCalled()
   })
@@ -410,5 +420,174 @@ describe('a new thread from the compose screen keeps what was set when the recor
     expect(g.peek.screen).toBe('compose')
     expect(g.peek.page).toBe(before)
     expect(g.peek.notice).toBe('● page started')
+  })
+})
+
+describe('picking the machine and project on the compose screen, with a held voice send', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  const config = (instanceId: string, slugs: string[], fallback: string): Promise<ServerConfig> => Promise.resolve({
+    models: slugs.map(slug => ({ instanceId, provider: instanceId, slug, name: slug })),
+    defaultModel: { instanceId, model: fallback },
+    defaultRuntimeMode: null,
+  })
+
+  it('a swipe while the send is held sends it, and does not change the machine first', async () => {
+    const g = setup()
+    g.pairSecond()
+    g.state.settings = { ...g.state.settings, projectId: 'p1' }
+    await g.start()
+    await g.peek.openCompose('thread')
+    await g.record()
+    await g.input.swipe()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(g.state.defaultMachineId).toBe('m1')
+    expect(g.launch).toHaveBeenCalledTimes(1)
+    expect(g.launch.mock.calls[0][0]).toBe('m1')
+    expect(g.launch.mock.calls[0][1].settings.projectId).toBe('p1')
+  })
+
+  it('a tap that stops the countdown does not switch the Machine/Project row, and a later swipe sends', async () => {
+    const g = setup()
+    g.pairSecond()
+    await g.start()
+    await g.peek.openCompose('thread')
+    expect(g.peek.sent.get('body')).toContain('Machine < Box >')
+    await g.record()
+    await g.input.tap() // stops the clock; must not move the swipe to the Project row
+    await g.peek.refresh()
+    expect(g.peek.sent.get('body')).toContain('Machine < Box >')
+    await g.input.swipe()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(g.launch).toHaveBeenCalledTimes(1)
+    expect(g.state.defaultMachineId).toBe('m1')
+  })
+
+  it('while the send is in flight, swipes and taps on the compose screen change nothing', async () => {
+    const g = setup(0) // no grace period: straight to sending
+    g.pairSecond()
+    let finish: () => void = () => {}
+    g.launch.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve('new-thread') }))
+    await g.start()
+    await g.peek.openCompose('thread')
+    await g.record()
+    expect(g.launch).toHaveBeenCalledTimes(1)
+    await g.input.tap()
+    await g.input.swipe()
+    expect(g.state.defaultMachineId).toBe('m1')
+    expect(g.state.settings.projectId).toBe(DEFAULT_SETTINGS.projectId)
+    finish()
+    await vi.advanceTimersByTimeAsync(0)
+  })
+
+  it('a swipe picks the machine, and the new thread launches there with no project if the saved one is elsewhere', async () => {
+    const g = setup()
+    g.pairSecond()
+    g.state.settings = { ...g.state.settings, projectId: 'p1' }
+    await g.start()
+    await g.peek.openCompose('thread')
+    await g.input.swipe()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(g.state.defaultMachineId).toBe('m2')
+    expect(g.peek.sent.get('body')).toContain('Machine < Other box >')
+    expect(g.peek.sent.get('body')).toContain('No project')
+    await g.record()
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(g.launch).toHaveBeenCalledTimes(1)
+    expect(g.launch.mock.calls[0][0]).toBe('m2')
+    expect(g.launch.mock.calls[0][1].settings.projectId).toBe('scratch')
+  })
+
+  it('a machine with an empty project list still uses the saved project (its list may not be loaded yet)', async () => {
+    const g = setup()
+    g.state.settings = { ...g.state.settings, projectId: 'p-unlisted' }
+    g.state.defaultMachineId = 'm3'
+    await g.start()
+    await g.peek.openCompose('thread')
+    expect(g.peek.sent.get('body')).toContain('Project < Project >') // the fallback label, not "No project"
+    await g.record()
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(g.launch).toHaveBeenCalledTimes(1)
+    expect(g.launch.mock.calls[0][0]).toBe('m3')
+    expect(g.launch.mock.calls[0][1].settings.projectId).toBe('p-unlisted')
+  })
+
+  it('a machine that lists its projects but not the saved one launches with no project, normalized before the hold', async () => {
+    const g = setup()
+    g.state.settings = { ...g.state.settings, projectId: 'p-unlisted' }
+    await g.start()
+    await g.peek.openCompose('thread')
+    expect(g.peek.sent.get('body')).toContain('No project')
+    await g.record()
+    // The phone picking a listed project mid-countdown does not change the captured destination.
+    g.state.settings = { ...g.state.settings, projectId: 'p1' }
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(g.launch.mock.calls[0][1].settings.projectId).toBe('scratch')
+  })
+
+  it('a saved model from the first machine does not leak to a machine that does not offer it', async () => {
+    const g = setup()
+    g.pairSecond()
+    g.configs.m1 = config('codex', ['model-one'], 'model-one')
+    g.configs.m2 = config('claude', ['model-two'], 'model-two-default')
+    g.state.settings = { ...g.state.settings, instanceId: 'codex', model: 'model-one' }
+    await g.start()
+    await g.peek.openCompose('thread')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(g.peek.sent.get('body')).toContain('model-one')
+    await g.input.swipe()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(g.peek.sent.get('body')).toContain('model-two-default')
+    await g.record()
+    // The phone changing the saved model during the countdown does not reach the captured send either.
+    g.state.settings = { ...g.state.settings, instanceId: 'claude', model: 'model-two' }
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(g.launch).toHaveBeenCalledTimes(1)
+    expect(g.launch.mock.calls[0][0]).toBe('m2')
+    expect(g.launch.mock.calls[0][1].settings).toMatchObject({ model: '' })
+  })
+
+  it('a saved model the chosen machine does offer is kept', async () => {
+    const g = setup()
+    g.pairSecond()
+    g.configs.m2 = config('codex', ['model-one'], 'other')
+    g.state.settings = { ...g.state.settings, instanceId: 'codex', model: 'model-one' }
+    await g.start()
+    await g.peek.openCompose('thread')
+    await g.input.swipe()
+    await vi.advanceTimersByTimeAsync(0)
+    await g.record()
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(g.launch.mock.calls[0][0]).toBe('m2')
+    expect(g.launch.mock.calls[0][1].settings).toMatchObject({ model: 'model-one' })
+  })
+
+  it('after switching machines, a saved model is dropped when that machine will not list its models', async () => {
+    const g = setup()
+    g.pairSecond()
+    g.state.settings = { ...g.state.settings, instanceId: 'codex', model: 'model-one' }
+    await g.start()
+    await g.peek.openCompose('thread')
+    await g.input.swipe() // to m2, whose config is offline
+    await vi.advanceTimersByTimeAsync(0)
+    await g.record()
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(g.launch.mock.calls[0][0]).toBe('m2')
+    expect(g.launch.mock.calls[0][1].settings).toMatchObject({ model: '' })
+  })
+
+  it('a tap switches to the Project row, and a swipe there steps through No project and the projects', async () => {
+    const g = setup()
+    g.pairSecond()
+    g.state.settings = { ...g.state.settings, projectId: 'scratch' }
+    await g.start()
+    await g.peek.openCompose('thread')
+    await g.input.tap()
+    expect(g.peek.sent.get('body')).toContain('Project < No project >')
+    await g.input.swipe()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(g.state.settings.projectId).toBe('p1')
+    expect(g.state.defaultMachineId).toBe('m1')
   })
 })
