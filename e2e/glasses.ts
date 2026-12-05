@@ -60,8 +60,11 @@ export class Glasses {
 }
 
 /** A page with the fake Even bridge installed before the app boots, opened on the built app. */
-export const test = base.extend<{ glasses: Glasses }>({
-  glasses: async ({ page }, use) => {
+export const test = base.extend<{ glasses: Glasses; fakeClock: boolean }>({
+  /** Install Playwright's fake clock before the app boots, so a test can drive timers with page.clock. */
+  fakeClock: [false, { option: true }],
+  glasses: async ({ page, fakeClock }, use) => {
+    if (fakeClock) await page.clock.install()
     await page.addInitScript(installFakeBridge)
     await page.goto('/')
     const glasses = new Glasses(page)
