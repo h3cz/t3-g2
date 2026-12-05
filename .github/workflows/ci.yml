@@ -110,7 +110,7 @@ jobs:
 
   release:
     name: GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: [check, e2e]
     runs-on: ubuntu-latest
     permissions:
@@ -119,6 +119,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+
+      # Only release commits that are already on hecz: a tag pushed on any other commit stops here,
+      # before anything is written.
+      - name: Tagged commit is on hecz
+        run: |
+          git fetch --no-tags origin +refs/heads/hecz:refs/remotes/origin/hecz
+          tagged=$(git rev-parse "${GITHUB_REF}^{commit}")
+          if ! git merge-base --is-ancestor "$tagged" origin/hecz; then
+            echo "${GITHUB_REF_NAME} points at ${tagged}, which is not on hecz. Not releasing."; exit 1
+          fi
 
       - name: Tag matches app.json version
         run: |
