@@ -31,8 +31,9 @@ for (const file of files(dir).filter(f => /\.(js|css|html|json|map)$/.test(f) &&
   }
 }
 if (found.size) {
-  console.error('The bundle references URLs outside the network whitelist (the store review rejects this):')
-  for (const [url, file] of found) console.error(`  ${url}   (${file})`)
+  // Counts and file names only: the URLs themselves may be private addresses, and this runs in CI.
+  console.error(`The bundle references ${found.size} URL(s) outside the network whitelist (the store review rejects this):`)
+  for (const file of new Set(found.values())) console.error(`  ${file}`)
   process.exit(1)
 }
-console.log(`no URLs outside the whitelist (${whitelist.join(' ')})`)
+console.log(`no URLs outside the whitelist (${whitelist.length} entries)`)

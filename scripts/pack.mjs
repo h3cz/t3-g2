@@ -19,7 +19,9 @@ if (personal && existsSync('.env.personal.local')) {
 
 mkdirSync('build', { recursive: true })
 writeFileSync('build/app.json', JSON.stringify(manifest, null, 2) + '\n')
-console.log(`whitelist (${personal ? 'personal' : 'public'}):`, network.whitelist.join(' '))
+console.log(`whitelist (${personal ? 'personal' : 'public'}): ${network.whitelist.length} entries`)
 // What the store review checks: nothing in the bundle may name a URL outside the whitelist.
 execFileSync('node', ['scripts/check-urls.mjs', 'build/app.json', 'dist'], { stdio: 'inherit' })
 execFileSync('npx', ['evenhub', 'pack', 'build/app.json', 'dist', '-o', 't3-g2.ehpk'], { stdio: 'inherit' })
+// A public package must carry no private address at all: check the packer's inputs and its output.
+if (!personal) execFileSync('node', ['scripts/check-public-package.mjs', 'build/app.json', 'dist', 't3-g2.ehpk'], { stdio: 'inherit' })

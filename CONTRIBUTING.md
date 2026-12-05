@@ -39,7 +39,7 @@ npm run pack             # t3-g2.ehpk with the public manifest
 
 ## Packaging and releases
 
-- `npm run pack` uses the committed `app.json` (generic `*.ts.net` whitelist). That is the only package CI builds or releases.
+- `npm run pack` uses the committed `app.json` (generic `*.ts.net` whitelist) and builds with `--mode public`: env files come only from the committed `env/public/`, and `VITE_*` variables in your shell are ignored. `scripts/check-public-package.mjs` then fails the pack if any file handed to the packer, or the `.ehpk` itself, mentions a tailnet host, a 100.64.0.0/10 address, or an origin outside its allowlist. That is the only package CI builds or releases.
 - `npm run pack:personal` adds your own origins from `.env.personal.local`. Use it for your own phone only. Never commit that file, and never upload or attach a personal package anywhere public.
 - To release: bump `version` in `app.json` and `package.json`, merge to `hecz`, then push a tag `v<version>`. CI attaches `t3-g2-v<version>.ehpk` to a GitHub Release. Uploading to Even Hub is done by hand.
 

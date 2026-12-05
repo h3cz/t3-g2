@@ -47,22 +47,17 @@ jobs:
               ...["lines", "statements", "functions", "branches"].map(row)].join("\n"))
           ' >> "$GITHUB_STEP_SUMMARY"
 
-      # Public manifest only. Never pack:personal here: it would add private origins from
-      # .env.personal.local, which is git-ignored and must never reach CI or a release.
-      - name: Build and pack (public manifest)
+      # Public build only: `npm run pack` builds with --mode public, which reads env files solely from
+      # the committed env/public/ and drops VITE_* from the environment. Never pack:personal here.
+      - name: Build and pack (public)
         run: |
           test ! -e .env.personal.local
           npm run pack
 
+      # pack.mjs already runs this; repeated as its own step so the gate is visible in the run.
+      # It prints counts and file names only, never the addresses it finds.
       - name: Check the package carries no private addresses
-        run: |
-          node -e '
-            const a = require("./app.json"), b = require("./build/app.json")
-            const w = m => JSON.stringify(m.permissions.find(p => p.name === "network").whitelist)
-            if (w(a) !== w(b)) { console.error("packed whitelist differs from app.json:", w(b)); process.exit(1) }
-          '
-          hosts=$(grep -rhoE '[a-z0-9-]+(\.[a-z0-9-]+)+\.ts\.net' dist | sort -u | grep -vx 'machine.your-tailnet.ts.net' || true)
-          if [ -n "$hosts" ]; then echo "Tailnet hostnames found in dist:"; echo "$hosts"; exit 1; fi
+        run: node scripts/check-public-package.mjs build/app.json dist t3-g2.ehpk
 
       - uses: actions/upload-artifact@v7
         with:

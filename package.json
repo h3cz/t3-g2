@@ -7,7 +7,7 @@
     "dev": "vite --mode personal",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "pack": "npm run build && node scripts/pack.mjs",
+    "pack": "tsc --noEmit && vite build --mode public && node scripts/pack.mjs",
     "simulate": "evenhub-simulator http://localhost:5173",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
