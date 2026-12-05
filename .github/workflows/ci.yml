@@ -1,0 +1,139 @@
+name: CI
+
+on:
+  push:
+    branches: [hecz]
+    tags: ['v*']
+  pull_request:
+    branches: [hecz]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: Typecheck, test, build, pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests with coverage
+        run: npm run test:coverage
+
+      - name: Coverage summary
+        if: always()
+        run: |
+          [ -f coverage/coverage-summary.json ] || exit 0
+          node -e '
+            const t = require("./coverage/coverage-summary.json").total
+            const row = k => `| ${k} | ${t[k].pct}% | ${t[k].covered}/${t[k].total} |`
+            console.log(["### Unit test coverage", "", "| Metric | % | Covered |", "|---|---|---|",
+              ...["lines", "statements", "functions", "branches"].map(row)].join("\n"))
+          ' >> "$GITHUB_STEP_SUMMARY"
+
+      # Public manifest only. Never pack:personal here: it would add private origins from
+      # .env.personal.local, which is git-ignored and must never reach CI or a release.
+      - name: Build and pack (public manifest)
+        run: |
+          test ! -e .env.personal.local
+          npm run pack
+
+      - name: Check the package carries no private addresses
+        run: |
+          node -e '
+            const a = require("./app.json"), b = require("./build/app.json")
+            const w = m => JSON.stringify(m.permissions.find(p => p.name === "network").whitelist)
+            if (w(a) !== w(b)) { console.error("packed whitelist differs from app.json:", w(b)); process.exit(1) }
+          '
+          hosts=$(grep -rhoE '[a-z0-9-]+(\.[a-z0-9-]+)+\.ts\.net' dist | sort -u | grep -vx 'machine.your-tailnet.ts.net' || true)
+          if [ -n "$hosts" ]; then echo "Tailnet hostnames found in dist:"; echo "$hosts"; exit 1; fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: t3-g2-ehpk
+          path: t3-g2.ehpk
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage
+          path: coverage/
+          if-no-files-found: ignore
+
+  e2e:
+    name: End-to-end (Playwright)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - run: npm ci
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Build
+        run: npm run build
+
+      - name: Playwright
+        run: npx playwright test
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
+
+  release:
+    name: GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [check, e2e]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag matches app.json version
+        run: |
+          version=$(node -p 'require("./app.json").version')
+          if [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match app.json version ${version}"; exit 1
+          fi
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: t3-g2-ehpk
+
+      - name: Create release with the .ehpk
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mv t3-g2.ehpk "t3-g2-${GITHUB_REF_NAME}.ehpk"
+          gh release create "${GITHUB_REF_NAME}" "t3-g2-${GITHUB_REF_NAME}.ehpk" \
+            --repo "${GITHUB_REPOSITORY}" --title "${GITHUB_REF_NAME}" --generate-notes --verify-tag

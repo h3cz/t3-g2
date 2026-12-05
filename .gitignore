@@ -5,3 +5,6 @@ dist
 .env.local
 build
 *.local
+coverage
+test-results
+playwright-report

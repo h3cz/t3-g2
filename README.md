@@ -93,6 +93,24 @@ VITE_T3_CANDIDATES=https://my-mac.my-tailnet.ts.net,https://my-server.my-tailnet
 
 and build with `npm run pack:personal`.
 
+### Development / CI
+
+Node 24 (see `.nvmrc`).
+
+```sh
+npm run typecheck
+npm test                  # unit tests (vitest)
+npm run test:coverage     # the same, with a coverage summary
+npm run e2e               # build, then Playwright against `vite preview`
+npm run pack              # t3-g2.ehpk, public manifest
+```
+
+The first `npm run e2e` needs a browser: `npx playwright install chromium`.
+
+The end-to-end tests in `e2e/` run the production build in headless Chromium in demo mode, so no T3 server is needed. A fake Even bridge (`e2e/fake-bridge.ts`), injected by Playwright only, stands in for the Even app: it answers the SDK's calls, keeps storage in memory, records what each glasses text container shows, and lets a test send taps, swipes, holds and audio. They cover the phone tabs, the glasses list and thread screens, and the voice-send countdown (send when left alone; tap, then hold cancels with nothing sent). The app code ships unchanged.
+
+GitHub Actions (`.github/workflows/ci.yml`) runs on pushes and pull requests to `hecz`: typecheck, unit tests with coverage, build, `npm run pack` (public manifest only, checked for private hostnames) with the `.ehpk` uploaded as an artifact, and the Playwright suite. Pushing a tag `v<version>` matching `app.json` also attaches the `.ehpk` to a GitHub Release. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ### Layout
 
 ```

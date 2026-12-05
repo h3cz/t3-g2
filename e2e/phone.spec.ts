@@ -1,0 +1,45 @@
+import { expect, test as plain } from '@playwright/test'
+import { test } from './glasses'
+
+plain('without the Even app, the phone page still renders and offers pairing', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: 'T3 Code' })).toBeVisible()
+  // The bridge wait gives up after 2.5 s and the page falls back to browser storage.
+  await expect(page.getByText('Not connected')).toBeVisible({ timeout: 10_000 })
+  await expect(page.getByText('Try the demo')).toBeVisible()
+  await expect(page.getByRole('tab')).toHaveCount(0)
+})
+
+test('unpaired, the phone shows pairing and the glasses offer the demo', async ({ page, glasses }) => {
+  await expect(page.getByText('Not connected')).toBeVisible()
+  await expect(page.getByText('Try the demo')).toBeVisible()
+  expect(await glasses.text('head')).toBe('T3 Code')
+  await glasses.expectText('body', 'Not connected.')
+})
+
+test('the demo from the phone fills the threads, and every tab opens', async ({ page, glasses }) => {
+  await page.getByText('Try the demo').click()
+  await expect(page.getByText('Connected', { exact: true })).toBeVisible()
+
+  const content = page.locator('main.px-3')
+  await expect(page.getByRole('tab', { name: 'Threads' })).toHaveAttribute('aria-selected', 'true')
+  await expect(content.getByText('Migrate billing to v2 API')).toBeVisible()
+
+  const tabs: [string, string][] = [
+    ['Pages', 'Pages on the glasses'],
+    ['Display', 'Glasses display'],
+    ['Alerts', 'Tell me on the glasses when'],
+    ['Voice', 'Time to cancel'],
+    ['Machines', 'Add a machine by address'],
+    ['Threads', 'Pinned · tap to open on your glasses'],
+  ]
+  for (const [tab, marker] of tabs) {
+    await page.getByRole('tab', { name: tab }).click()
+    await expect(page.getByRole('tab', { name: tab })).toHaveAttribute('aria-selected', 'true')
+    await expect(content.getByText(marker).first()).toBeVisible()
+  }
+
+  // The glasses list the same pinned threads.
+  await glasses.expectText('body', 'Migrate billing to v2 API')
+  await glasses.expectText('head', 'need you')
+})
