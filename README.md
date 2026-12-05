@@ -1,5 +1,7 @@
 # T3 Code G2
 
+> Fork of [xrehpicx/t3-g2](https://github.com/xrehpicx/t3-g2) by Raj Sharma (MIT). Includes upstream PRs #3, #4 by Aaron Storrer and #5; picker idea from Kelvin Jardin's #2. Changes are offered upstream first.
+
 Your pinned [T3 Code](https://github.com/pingdotgg/t3code) threads on Even Realities G2 glasses: what each agent is doing right now, its replies as they stream in, and push-to-talk voice messages that steer it. Start new threads by voice too.
 
 It runs as an Even Hub app on your phone and talks straight to your own T3 server, paired the same way as T3's mobile app. No bridge, no cloud service, no transcription service: the agent transcribes your audio on your machine.
