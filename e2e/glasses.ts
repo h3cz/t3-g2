@@ -1,5 +1,6 @@
 import { test as base, expect, type Page } from '@playwright/test'
 import { installFakeBridge } from './fake-bridge'
+import { FakeT3, type FakeMachine } from './fake-t3'
 
 /** OsEventTypeList values from the Even SDK, as the glasses send them. */
 const SCROLL_BOTTOM = 2
@@ -34,6 +35,8 @@ export class Glasses {
   longPress() { return this.send('sysEvent', { eventType: LONG_PRESS }) }
   release() { return this.send('sysEvent', { eventType: LONG_PRESS_RELEASE }) }
   speak() { return this.send('audioEvent', { audioPcm: SPEECH }) }
+  /** An item chosen from the glasses' own menu (tap, then hold). */
+  menu(itemID: number) { return this.send('menuItemClickEvent', { itemID }) }
 
   /** Hold, speak, release: the voice-send countdown starts. */
   async record() {
@@ -60,12 +63,33 @@ export class Glasses {
 }
 
 /** A page with the fake Even bridge installed before the app boots, opened on the built app. */
-export const test = base.extend<{ glasses: Glasses; fakeClock: boolean }>({
+export const test = base.extend<{
+  glasses: Glasses
+  fakeClock: boolean
+  /**
+   * Fake T3 servers routed before the app loads (pair them with pairOnPhone), and origins the app
+   * must never contact (recorded and refused). An object, because Playwright reads an array option
+   * as a [value, options] pair.
+   */
+  servers: { machines: FakeMachine[]; elsewhere?: string[] }
+  /** Saved settings the app finds on first launch, as if set earlier on the phone. */
+  savedSettings: Record<string, unknown> | null
+  t3: FakeT3
+}>({
   /** Install Playwright's fake clock before the app boots, so a test can drive timers with page.clock. */
   fakeClock: [false, { option: true }],
-  glasses: async ({ page, fakeClock }, use) => {
+  servers: [{ machines: [] }, { option: true }],
+  savedSettings: [null, { option: true }],
+  t3: async ({ page, servers }, use) => {
+    await use(await FakeT3.install(page, servers.machines, servers.elsewhere))
+  },
+  glasses: async ({ page, fakeClock, savedSettings, t3 }, use) => {
+    void t3 // routes first, then the app
     if (fakeClock) await page.clock.install()
     await page.addInitScript(installFakeBridge)
+    if (savedSettings) {
+      await page.addInitScript(settings => { window.__glasses.storage['t3g2.settings'] = settings }, JSON.stringify(savedSettings))
+    }
     await page.goto('/')
     const glasses = new Glasses(page)
     await glasses.expectText('body', 'Tap to try the demo', 10_000)

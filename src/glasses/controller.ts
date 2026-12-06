@@ -13,7 +13,7 @@ import { isThreadPage, pagePrompt, PAGES, threadPageId, voiceText, type NewThrea
 import { isMissing, RESET_TEXT, type Insights } from '../t3/insights'
 import { families, limitWarnings, visibleLimits, type LimitAccount } from '../t3/limits'
 import { VOICE_ANSWER } from '../t3/send'
-import { SCRATCH } from '../t3/launch'
+import { modelOffered, projectOn, SCRATCH } from '../t3/launch'
 import type { Machine, OpenThread } from '../t3/machine'
 import type { ServerConfig } from '../t3/serverConfig'
 import { isBusy } from '../t3/pinned'
@@ -1382,9 +1382,7 @@ export class GlassesController {
     const settings = { ...this.fleet.state.settings, projectId: this.composeProjectId(machine) }
     if (!settings.model || !machine) return settings
     const known = this.composeConfig?.machineId === machine.id ? this.composeConfig.config : null
-    const offered = known
-      ? known.models.some(m => m.instanceId === settings.instanceId && m.slug === settings.model)
-      : this.fleet.state.machines.length < 2 || !this.composeSwitched
+    const offered = modelOffered(settings, known) ?? (this.fleet.state.machines.length < 2 || !this.composeSwitched)
     return offered ? settings : { ...settings, instanceId: '', model: '' }
   }
 
@@ -1417,9 +1415,7 @@ export class GlassesController {
   /** The chosen project lives on one machine. On a machine that doesn't have it, start the thread with no project. */
   private composeProjectId(machine: Machine | undefined) {
     const id = this.fleet.state.settings.projectId
-    if (id === SCRATCH || !machine) return id
-    const projects = machine.projects()
-    return projects.length && !projects.some(p => p.id === id) ? SCRATCH : id
+    return machine ? projectOn(id, machine.projects()) : id
   }
 
   private renderCompose() {
