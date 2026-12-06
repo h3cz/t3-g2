@@ -2,6 +2,10 @@
  * A page can carry a small chart as inline SVG. The glasses show it in an image container, which takes
  * a PNG up to 288 x 144, so the SVG is drawn on a canvas and sent as a PNG.
  */
+import { liftValue, PRESETS } from './raster'
+
+/** The mid-tone lift line art gets everywhere on the glasses (see raster PRESETS.diagram). */
+const LINE_ART_GAMMA = PRESETS.diagram.gamma
 
 export const IMAGE_MAX_W = 288
 export const IMAGE_MAX_H = 144
@@ -80,7 +84,7 @@ export async function renderSvgPng(svg: string): Promise<RenderedImage | null> {
   const pixels = ctx.getImageData(0, 0, w, h)
   for (let i = 0; i < pixels.data.length; i += 4) {
     const lum = 0.299 * pixels.data[i] + 0.587 * pixels.data[i + 1] + 0.114 * pixels.data[i + 2]
-    const lifted = Math.min(255, Math.round(255 * Math.pow(lum / 255, 0.7)))
+    const lifted = liftValue(lum, LINE_ART_GAMMA)
     pixels.data[i] = pixels.data[i + 1] = pixels.data[i + 2] = lifted
     pixels.data[i + 3] = 255
   }

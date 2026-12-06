@@ -1,11 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { encodePng, type Gray } from './raster'
+import { encodePng, type Rgba } from './raster'
 import type { Media } from './media'
-import { headerSize, MAX_HTML_BYTES, MediaLoader, MEDIA_DEADLINE_MS, OPEN_ON_PHONE, present, SETTLE_MS, sniffMime, TOO_SLOW } from './mediaView'
+import {
+  detailSize, headerSize, MAX_DETAIL_PIXELS, MAX_HTML_BYTES, MediaLoader, MEDIA_DEADLINE_MS, OPEN_ON_PHONE, present, rerender, SETTLE_MS, sniffMime, TOO_SLOW,
+} from './mediaView'
+import { transparentLines } from './testImages'
 
 const BOX = { w: 576, h: 257 }
-const decode = vi.fn(async (_bytes: Uint8Array, _mime: string, box: { w: number; h: number }): Promise<Gray> =>
-  ({ w: box.w, h: 100, data: new Uint8Array(box.w * 100).fill(128) }))
+const decode = vi.fn(async (_bytes: Uint8Array, _mime: string, box: { w: number; h: number }): Promise<Rgba> =>
+  ({ w: box.w, h: 100, data: new Uint8Array(box.w * 100 * 4).fill(128).map((v, i) => (i % 4 === 3 ? 255 : v)) }))
 const image = (key: string): Media => ({ key, kind: 'image', name: key, source: { type: 'attachment', id: key, mimeType: 'image/png', name: key } })
 
 /** Builds a byte array from numbers and ASCII strings. */
@@ -68,6 +71,27 @@ describe('reading what was downloaded', () => {
     const html = await present({ bytes: new TextEncoder().encode('<h1>Hi</h1>'), mimeType: 'text/html' }, BOX, decode)
     expect(html).toEqual({ kind: 'text', lines: ['# Hi'] })
     expect(await present({ bytes: new TextEncoder().encode('<html><canvas></canvas></html>'), mimeType: 'text/html' }, BOX, decode)).toEqual({ kind: 'error', message: OPEN_ON_PHONE })
+  })
+  it('a picture is drawn for what it is, and redrawn another way from its kept pixels without decoding again', async () => {
+    const lines = transparentLines()
+    const decodeLines = vi.fn(async () => lines)
+    const shown = await present(png(), BOX, decodeLines)
+    if (shown.kind !== 'image') throw new Error('expected a picture')
+    expect(shown.info).toMatchObject({ detected: 'diagram', kind: 'diagram', inverted: true })
+    expect(shown.source).toBe(lines)
+    const asPhoto = rerender(shown, BOX, { kind: 'photo', invert: false })
+    expect(asPhoto.info).toMatchObject({ detected: 'diagram', kind: 'photo' })
+    expect(asPhoto.source).toBe(lines)
+    expect(asPhoto.prepared.tiles[0].png).not.toEqual(shown.prepared.tiles[0].png)
+    expect(rerender(shown, BOX, shown.info.choice)).toBe(shown) // the same choice is no work
+    expect(decodeLines).toHaveBeenCalledTimes(1)
+  })
+  it('decodes a big picture at up to 3x its fitted size (for thickening), within a pixel budget; a small one at its fitted size', () => {
+    expect(detailSize({ w: 3000, h: 2000 }, BOX)).toEqual({ w: 1158, h: 771 })
+    expect(detailSize({ w: 32, h: 32 }, BOX)).toEqual({ w: 64, h: 64 })
+    expect(detailSize({ w: 600, h: 300 }, BOX)).toEqual({ w: 600, h: 300 })
+    const huge = detailSize({ w: 40_000, h: 1000 }, BOX)
+    expect(huge.w * huge.h).toBeLessThanOrEqual(MAX_DETAIL_PIXELS * 1.01)
   })
   it('a decode failure is a message, not a crash', async () => {
     const shown = await present(png(), BOX, async () => { throw new Error('The picture could not be read.') })

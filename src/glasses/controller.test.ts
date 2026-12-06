@@ -134,7 +134,7 @@ function setup(sendDelay = 3) {
     refresh(): Promise<void>
     /** What each text slot on the glasses last showed. */
     sent: Map<string, string>
-    decodeImage: (bytes: Uint8Array, mime: string, box: { w: number; h: number }) => Promise<{ w: number; h: number; data: Uint8Array }>
+    decodeImage: (bytes: Uint8Array, mime: string, box: { w: number; h: number }) => Promise<{ w: number; h: number; data: Uint8Array }> // RGBA
   }
 
   const send = async (event: EvenHubEvent) => { handler(event); await vi.advanceTimersByTimeAsync(0) }
@@ -634,11 +634,11 @@ describe('pictures in a thread', () => {
 
   const at = '2026-12-05T10:00:00.000Z'
   const reply = (text: string, attachments?: ThreadMessage['attachments']): ThreadMessage => ({ id: `m-${text.length}`, role: 'assistant', text, streaming: false, createdAt: at, attachments })
-  /** Stands in for the WebView's image decoder: a grey ramp the size the picture would be drawn at. */
+  /** Stands in for the WebView's image decoder: an opaque grey ramp (a "photo") the size the picture would be drawn at. */
   const fakeDecode = async (_bytes: Uint8Array, _mime: string, box: { w: number; h: number }) => {
     const w = Math.min(box.w, 400)
     const h = Math.min(box.h, 200)
-    return { w, h, data: Uint8Array.from({ length: w * h }, (_, i) => (i % w) * 255 / w) }
+    return { w, h, data: Uint8Array.from({ length: w * h * 4 }, (_, i) => (i % 4 === 3 ? 255 : (Math.floor(i / 4) % w) * 255 / w)) }
   }
 
   async function openWithPicture(messages: ThreadMessage[]) {
@@ -677,6 +677,45 @@ describe('pictures in a thread', () => {
     await g.input.doubleTap()
     expect(g.peek.screen).toBe('thread')
     expect(g.peek.sent.get('body')).toContain('▣ image: chart.png')
+  })
+
+  it('the menu on a picture redraws it as another kind or inverted, from the kept pixels', async () => {
+    const g = await openWithPicture([reply('Chart', [{ type: 'image', id: 'att-1', name: 'chart.png', mimeType: 'image/png' }])])
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    const menuOf = () => (g.pages.at(-1)?.menuObject?.menuItems ?? []).map(i => [i.itemID, i.itemName] as const)
+    // The fake decoder's ramp is detected as a photo.
+    expect(menuOf().map(([, name]) => name)).toEqual(['● Auto (photo)', 'Diagram', 'Screenshot', 'Photo', 'Invert: off'])
+    expect(g.peek.sent.get('side')).toContain('photo')
+    expect(g.pushed).toHaveBeenCalledTimes(4)
+    const id = (name: string) => menuOf().find(([, n]) => n?.endsWith(name))![0]!
+
+    await g.input.menu(id('Diagram'))
+    await vi.advanceTimersByTimeAsync(50)
+    expect(g.peek.sent.get('side')).toContain('diagram')
+    expect(menuOf().map(([, name]) => name)).toContain('● Diagram')
+    expect(g.pushed).toHaveBeenCalledTimes(8) // the new drawing's four tiles
+    await g.input.menu(id('Invert: off'))
+    await vi.advanceTimersByTimeAsync(50)
+    expect(g.peek.sent.get('side')).toContain('diagram inv')
+    expect(menuOf().map(([, name]) => name)).toContain('Invert: on')
+    expect(g.pushed).toHaveBeenCalledTimes(12)
+    expect(g.media).toHaveBeenCalledTimes(1) // never downloaded again
+
+    // Going back and reopening keeps the automatic drawing in the cache; the choice was for that viewing.
+    await g.input.doubleTap()
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(g.peek.sent.get('side')).toContain('photo')
+    expect(g.media).toHaveBeenCalledTimes(1)
+  })
+
+  it('picture menu items do nothing away from a picture', async () => {
+    const g = await openWithPicture([reply('Chart', [{ type: 'image', id: 'att-1', name: 'chart.png', mimeType: 'image/png' }])])
+    await g.input.menu(61)
+    await vi.advanceTimersByTimeAsync(50)
+    expect(g.peek.screen).toBe('thread')
+    expect(g.pushed).not.toHaveBeenCalled()
   })
 
   it('reopening the same picture uses the cached copy: no second download', async () => {

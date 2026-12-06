@@ -30,8 +30,9 @@ import { freshWarnings, overBudget, snapshotOf, summarize, threadAlerts, type Al
 import { accountKey, approvalDecisions, askKey, dashboardLines, money, pageDots, pageWindow, taskKey, taskLines, todaySpend, usageAccounts, usageLines, type PageLine, type PageMachine } from './pages'
 import { extractSvg, hashText, renderSvgPng, type RenderedImage } from './svgImage'
 import { MEDIA_MARK, type Media } from './media'
-import { decodeToGray, MediaLoader, type Shown } from './mediaView'
-import { MAX_TILES } from './raster'
+import { decodePixels, MediaLoader, rerender, type Shown } from './mediaView'
+import { isMediaMenuItem, mediaMenu, mediaMenuAction } from './mediaMenu'
+import { MAX_TILES, type RenderChoice } from './raster'
 import { contentChanged, initialScroll, jumpToBottom, scrollNewer, scrollOlder, visible, type ScrollState } from './scroll'
 
 type Sdk = typeof import('@evenrealities/even_hub_sdk')
@@ -1110,11 +1111,14 @@ export class GlassesController {
     }
   }
 
-  /** Bytes to grey pixels; the WebView's decoder, swapped out by tests that run without one. */
-  private decodeImage = decodeToGray
+  /** Bytes to RGBA pixels; the WebView's decoder, swapped out by tests that run without one. */
+  private decodeImage = decodePixels
 
-  /** The picture view: the thread's pictures, which one is showing, and what it shows once loaded. */
-  private viewer: { machineId: string; pairing: string; threadId: string; items: Media[]; index: number; top: number; shown: Shown | null } | null = null
+  /**
+   * The picture view: the thread's pictures, which one is showing, and what it shows once loaded. `choices`
+   * are the menu's render choices by picture key, kept while the view is open (swiping back keeps them).
+   */
+  private viewer: { machineId: string; pairing: string; threadId: string; items: Media[]; index: number; top: number; shown: Shown | null; choices: Map<string, RenderChoice> } | null = null
 
   /** Opens the thread's `index`th picture (default: the newest) full screen. */
   private openMedia(index?: number) {
@@ -1128,7 +1132,7 @@ export class GlassesController {
     const scope = `${pairing}|${this.current.id}|`
     const items = this.chatData().media.map(m => ({ ...m.media, key: scope + m.media.key }))
     if (!items.length) return
-    this.viewer = { machineId: this.current.machineId, pairing, threadId: this.current.id, items, index: Math.max(0, Math.min(items.length - 1, index ?? items.length - 1)), top: 0, shown: null }
+    this.viewer = { machineId: this.current.machineId, pairing, threadId: this.current.id, items, index: Math.max(0, Math.min(items.length - 1, index ?? items.length - 1)), top: 0, shown: null, choices: new Map() }
     this.screen = 'media'
     this.clearNotice()
     this.loadMedia()
@@ -1138,15 +1142,33 @@ export class GlassesController {
     const viewer = this.viewer
     if (!viewer) return
     const media = viewer.items[viewer.index]
-    viewer.shown = this.loader.cached(media)
+    viewer.shown = this.chosen(viewer, media.key, this.loader.cached(media))
     viewer.top = 0
     void this.renderMedia()
     if (viewer.shown) return
     this.loader.request(media, shown => {
       if (this.viewer !== viewer || viewer.items[viewer.index].key !== media.key) return
-      viewer.shown = shown
+      viewer.shown = this.chosen(viewer, media.key, shown)
       if (this.screen === 'media') void this.renderMedia()
     })
+  }
+
+  /** A loaded picture drawn the way the menu last chose for it (the loader keeps the automatic drawing). */
+  private chosen(viewer: NonNullable<GlassesController['viewer']>, key: string, shown: Shown | null): Shown | null {
+    const choice = viewer.choices.get(key)
+    return choice && shown?.kind === 'image' ? rerender(shown, MEDIA_BOX, choice) : shown
+  }
+
+  /** A picture-menu item: draws the picture on screen another way, from its kept pixels. */
+  private pickMediaMenu(id: number) {
+    const viewer = this.viewer
+    const shown = viewer?.shown
+    if (this.screen !== 'media' || !viewer || shown?.kind !== 'image') return
+    const action = mediaMenuAction(id, shown.info.choice)
+    if (action?.type !== 'render') return
+    viewer.choices.set(viewer.items[viewer.index].key, action.choice)
+    viewer.shown = rerender(shown, MEDIA_BOX, action.choice)
+    void this.renderMedia()
   }
 
   private stepMedia(delta: number) {
@@ -1182,7 +1204,9 @@ export class GlassesController {
     const media = viewer.items[viewer.index]
     const shown = viewer.shown
     const count = viewer.items.length > 1 ? `${viewer.index + 1}/${viewer.items.length}` : ''
-    const hint = [count, viewer.items.length > 1 ? 'swipe: next' : '', '2x: back'].filter(Boolean).join(' · ')
+    // How the picture is drawn; the menu (tap, then hold) changes it.
+    const drawn = shown?.kind === 'image' ? `${shown.info.kind}${shown.info.inverted ? ' inv' : ''}` : ''
+    const hint = [drawn, count, viewer.items.length > 1 ? 'swipe: next' : '', '2x: back'].filter(Boolean).join(' · ')
     const hintW = textWidth(hint) + SAFETY_PX + 8
     const label = media.kind === 'html' ? 'HTML' : 'image'
     const head: Box[] = [
@@ -1191,11 +1215,13 @@ export class GlassesController {
     ]
     const layout = `media:${media.key}:${shown?.kind ?? 'loading'}:${hintW}`
     if (shown?.kind === 'image') {
-      const { prepared } = shown
+      const { prepared, info } = shown
       const left = Math.floor((MEDIA_BOX.w - prepared.w) / 2)
       const top = rowY(1) + Math.floor((MEDIA_BOX.h - prepared.h) / 2)
-      const tiles: ImageSlot[] = prepared.tiles.map((t, i) => ({ key: `${media.key}#${i}`, x: left + t.x, y: top + t.y, w: t.w, h: t.h, png: t.png }))
-      return this.draw(layout, head, undefined, tiles, ok => {
+      // A different drawing of the same picture is new tiles, so the page is rebuilt and they are sent.
+      const drawing = `${info.kind}:${info.inverted ? 'inv' : 'pos'}`
+      const tiles: ImageSlot[] = prepared.tiles.map((t, i) => ({ key: `${media.key}@${drawing}#${i}`, x: left + t.x, y: top + t.y, w: t.w, h: t.h, png: t.png }))
+      return this.draw(`${layout}:${drawing}`, head, mediaMenu(info), tiles, ok => {
         // A tile the glasses refused leaves part of a picture up. Show the error instead (a page with no
         // picture containers, which clears the tiles); a tap redraws it from the cached copy.
         if (ok || this.viewer !== viewer || viewer.shown !== shown) return
@@ -1953,6 +1979,8 @@ export class GlassesController {
         void this.toggleSelectedTask()
       } else if (item === MENU_PAGE_REFRESH) {
         void this.refreshThreadPage()
+      } else if (isMediaMenuItem(item)) {
+        this.pickMediaMenu(item)
       } else if (item === MENU_VIEW_IMAGE) {
         if (this.screen === 'thread') this.openMedia()
       } else if (item === MENU_OPEN_ALERT) {
