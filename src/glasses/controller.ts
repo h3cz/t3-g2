@@ -32,7 +32,10 @@ import { extractSvg, hashText, renderSvgPng, type RenderedImage } from './svgIma
 import { MEDIA_MARK, type Media } from './media'
 import { decodePixels, MediaLoader, rerender, type Shown } from './mediaView'
 import { isMediaMenuItem, mediaMenu, mediaMenuAction } from './mediaMenu'
-import { MAX_TILES, type RenderChoice } from './raster'
+import { crc32, MAX_TILES, toTiles, type RenderChoice } from './raster'
+import {
+  drawRect, fitScale, markView, nextMode, panBy, regionWindow, roomAround, sameView, segmentRegions, viewport, zoomBy, zoomSteps, type ZoomState,
+} from './zoom'
 import { contentChanged, initialScroll, jumpToBottom, scrollNewer, scrollOlder, visible, type ScrollState } from './scroll'
 
 type Sdk = typeof import('@evenrealities/even_hub_sdk')
@@ -103,6 +106,11 @@ const imageName = (i: number) => (i ? `${IMAGE_NAME}${i + 1}` : IMAGE_NAME)
 interface ImageSlot { key: string; x: number; y: number; w: number; h: number; png: Uint8Array }
 /** Where full-screen pictures go: everything under the header row. */
 const MEDIA_BOX = { w: FULL_W, h: SCREEN_H - rowY(1) }
+/**
+ * Opening the glasses menu on a picture is "tap, then hold", and the tap arrives first. A tap's zoom or
+ * mode change followed this soon by the hold is undone, so opening the menu leaves the view as it was.
+ */
+const TAP_HOLD_MS = 2500
 type Slot = keyof typeof C
 
 /** Text brightness, 0 (dimmest) to 4. */
@@ -193,9 +201,13 @@ export class GlassesController {
   private rendering: Promise<void> = Promise.resolve()
   /** A hands-free recording: started from the menu, so it keeps going after the touchpad is released. */
   private latched = false
-  private latest: { layout: string; boxes: Box[]; menu?: Array<[number, string]>; images?: ImageSlot[]; onImages?: (ok: boolean) => void } | null = null
+  private latest: { layout: string; boxes: Box[]; menu?: Array<[number, string]>; images?: ImageSlot[]; onImages?: (ok: boolean) => void; pictures: string; swap: boolean } | null = null
   /** The layout of the newest draw asked for: picture tiles still going out for an older one are dropped. */
   private wanted = ''
+  /** The picture keys of the newest draw asked for (see `swap` in draw). */
+  private wantedPictures = ''
+  /** The key of the picture each image container last took, by position: a swapped tile that is the same is not sent again. */
+  private tileKeys: string[] = []
   private cursorKey = 'new'
   /** The top-level page the list screen shows. */
   private page: Page | null = null
@@ -337,7 +349,13 @@ export class GlassesController {
    * Draws a screen. The first draw of a layout rebuilds the page; later draws with the same layout only
    * push the containers whose text or brightness changed, which is flicker-free and cheap over BLE.
    */
-  private draw(nextLayout: string, nextBoxes: Box[], menu?: Array<[number, string]>, image?: ImageSlot | ImageSlot[], onImages?: (ok: boolean) => void): Promise<void> {
+  /**
+   * `swap`: the pictures may change without the page being rebuilt. The page is then only rebuilt when the
+   * containers' places change (so they must be in `nextLayout`), and a new picture in the same container is
+   * sent on its own, skipping tiles whose key is unchanged: panning a zoomed picture costs its changed
+   * tiles, not a rebuild and all four.
+   */
+  private draw(nextLayout: string, nextBoxes: Box[], menu?: Array<[number, string]>, image?: ImageSlot | ImageSlot[], onImages?: (ok: boolean) => void, swap = false): Promise<void> {
     const images = (Array.isArray(image) ? image : image ? [image] : []).slice(0, MAX_TILES)
     // Only the newest frame matters: a frame queued behind a slow BLE update is dropped rather than
     // painted late over a newer screen.
@@ -347,7 +365,8 @@ export class GlassesController {
       menu = menu.filter(([id]) => (ids.has(id) ? false : (ids.add(id), true))).slice(0, 10).map(([id, name]) => [id, menuLabel(name)])
     }
     // The menu and picture are only applied when the page is rebuilt, so a change to either is a new layout.
-    const signature = `${nextLayout}|${menu ? menu.map(([id, name]) => `${id}=${name}`).join(',') : ''}|${images.map(i => i.key).join(',')}`
+    const pictures = images.map(i => i.key).join(',')
+    const signature = `${nextLayout}|${menu ? menu.map(([id, name]) => `${id}=${name}`).join(',') : ''}|${swap ? `swap:${images.map(i => `${i.x},${i.y},${i.w}x${i.h}`).join(',')}` : pictures}`
     // Past the container limit the firmware rejects the whole page and keeps showing the old one, so
     // shed the least important layers instead.
     const boxes = [...nextBoxes]
@@ -357,13 +376,16 @@ export class GlassesController {
       if (at >= 0) boxes.splice(at, 1)
     }
     if (boxes.length > MAX_TEXT_BOXES) console.error('[t3-g2] too many containers on', nextLayout, boxes.length)
-    this.latest = { layout: signature, boxes, menu, images, onImages }
+    this.latest = { layout: signature, boxes, menu, images, onImages, pictures, swap }
     this.wanted = signature
+    this.wantedPictures = pictures
     this.rendering = this.rendering.catch(() => {}).then(async () => {
       const frame = this.latest
       if (!frame) return
       this.latest = null
-      const { layout, boxes, menu, images, onImages } = frame
+      const { layout, boxes, menu, images, onImages, pictures, swap } = frame
+      // A newer frame is wanted: tiles for this one stop going out.
+      const stale = () => this.wanted !== layout || this.wantedPictures !== pictures
       if (layout === this.layout && this.created) {
         for (const box of boxes) {
           const text = box.text || ' '
@@ -375,11 +397,21 @@ export class GlassesController {
             containerID: id, containerName: name, content: text, textColor: box.brightness,
           })).catch(() => false)
         }
+        // Without `swap` the picture keys are part of the layout: the same layout is the same pictures.
+        const changed = swap && images ? images.flatMap((image, i) => (this.tileKeys[i] === image.key ? [] : [i])) : []
+        if (!changed.length) return
+        let ok = true
+        for (const i of changed) {
+          if (stale()) return
+          if (!images || !(await this.sendTile(i, images[i]))) { ok = false; break }
+        }
+        if (!stale()) onImages?.(ok)
         return
       }
       this.layout = layout
       this.sent.clear()
       this.bright.clear()
+      this.tileKeys = []
       // Input goes to an empty full-screen layer underneath everything. The firmware animates a
       // scroll "bounce" on whichever container captures swipes; with nothing in it, nothing moves.
       const input = new this.sdk.TextContainerProperty({
@@ -426,14 +458,22 @@ export class GlassesController {
       // Each tile is a separate call; once a newer screen is wanted, the rest of these are not sent.
       let ok = true
       for (const [i, image] of (images ?? []).entries()) {
-        if (this.wanted !== layout) return
-        const result = await this.bridge.updateImageRawData(new this.sdk.ImageRawDataUpdate({ containerID: IMAGE_ID + i, containerName: imageName(i), imageData: image.png })).catch(() => undefined)
-        if (!this.sdk.ImageRawDataUpdateResult.isSuccess(this.sdk.ImageRawDataUpdateResult.normalize(result))) { ok = false; break }
+        if (stale()) return
+        if (!(await this.sendTile(i, image))) { ok = false; break }
       }
-      if (this.wanted !== layout) return
+      if (stale()) return
       onImages?.(ok)
     })
     return this.rendering
+  }
+
+  /** One picture into image container `i`; remembered as up only once the glasses took it. */
+  private async sendTile(i: number, image: ImageSlot): Promise<boolean> {
+    this.tileKeys[i] = ''
+    const result = await this.bridge.updateImageRawData(new this.sdk.ImageRawDataUpdate({ containerID: IMAGE_ID + i, containerName: imageName(i), imageData: image.png })).catch(() => undefined)
+    const ok = this.sdk.ImageRawDataUpdateResult.isSuccess(this.sdk.ImageRawDataUpdateResult.normalize(result))
+    if (ok) this.tileKeys[i] = image.key
+    return ok
   }
 
   /** Dim track and bright thumb, overlaid. */
@@ -1118,7 +1158,13 @@ export class GlassesController {
    * The picture view: the thread's pictures, which one is showing, and what it shows once loaded. `choices`
    * are the menu's render choices by picture key, kept while the view is open (swiping back keeps them).
    */
-  private viewer: { machineId: string; pairing: string; threadId: string; items: Media[]; index: number; top: number; shown: Shown | null; choices: Map<string, RenderChoice> } | null = null
+  private viewer: {
+    machineId: string; pairing: string; threadId: string; items: Media[]; index: number; top: number; shown: Shown | null; choices: Map<string, RenderChoice>
+    /** Zoomed in, or stepping through regions; null at Fit. Reset for every picture. */
+    zoom: ZoomState | null
+    /** The last tap's change and what it replaced, until another gesture: undone if it was the start of "tap, then hold". */
+    lastTap: { at: number; before: ZoomState | null } | null
+  } | null = null
 
   /** Opens the thread's `index`th picture (default: the newest) full screen. */
   private openMedia(index?: number) {
@@ -1132,7 +1178,7 @@ export class GlassesController {
     const scope = `${pairing}|${this.current.id}|`
     const items = this.chatData().media.map(m => ({ ...m.media, key: scope + m.media.key }))
     if (!items.length) return
-    this.viewer = { machineId: this.current.machineId, pairing, threadId: this.current.id, items, index: Math.max(0, Math.min(items.length - 1, index ?? items.length - 1)), top: 0, shown: null, choices: new Map() }
+    this.viewer = { machineId: this.current.machineId, pairing, threadId: this.current.id, items, index: Math.max(0, Math.min(items.length - 1, index ?? items.length - 1)), top: 0, shown: null, choices: new Map(), zoom: null, lastTap: null }
     this.screen = 'media'
     this.clearNotice()
     this.loadMedia()
@@ -1144,6 +1190,8 @@ export class GlassesController {
     const media = viewer.items[viewer.index]
     viewer.shown = this.chosen(viewer, media.key, this.loader.cached(media))
     viewer.top = 0
+    viewer.zoom = null
+    viewer.lastTap = null
     void this.renderMedia()
     if (viewer.shown) return
     this.loader.request(media, shown => {
@@ -1165,15 +1213,91 @@ export class GlassesController {
     const shown = viewer?.shown
     if (this.screen !== 'media' || !viewer || shown?.kind !== 'image') return
     const action = mediaMenuAction(id, shown.info.choice)
-    if (action?.type !== 'render') return
-    viewer.choices.set(viewer.items[viewer.index].key, action.choice)
-    viewer.shown = rerender(shown, MEDIA_BOX, action.choice)
+    if (!action) return
+    // The tap that opened the menu (when no hold was seen to undo it) did not mean to change the view.
+    if (viewer.lastTap) viewer.zoom = viewer.lastTap.before
+    viewer.lastTap = null
+    if (action.type === 'regions') {
+      viewer.zoom = viewer.zoom?.kind === 'regions' ? null : { kind: 'regions', regions: segmentRegions(shown.zoom, regionWindow(shown.zoom)), index: 0 }
+    } else {
+      viewer.choices.set(viewer.items[viewer.index].key, action.choice)
+      viewer.shown = rerender(shown, MEDIA_BOX, action.choice)
+    }
     void this.renderMedia()
+  }
+
+  /**
+   * A tap on a picture. At Fit it zooms in one level (when the picture has one to offer); zoomed, it moves
+   * to the next of Zoom, Pan across and Pan down, which says what a swipe does. In regions it does nothing.
+   */
+  private tapMedia() {
+    const viewer = this.viewer
+    const shown = viewer?.shown
+    if (!viewer || shown?.kind !== 'image') return
+    const before = viewer.zoom
+    if (!before) {
+      const steps = zoomSteps(shown.zoom)
+      if (steps.length < 2) return
+      const fit = { step: 0, cx: shown.zoom.w / 2, cy: shown.zoom.h / 2 }
+      viewer.zoom = { kind: 'zoom', view: zoomBy(shown.zoom, steps, fit, 1), mode: 'zoom' }
+    } else if (before.kind === 'zoom') viewer.zoom = { ...before, mode: nextMode(before.mode) }
+    else return
+    viewer.lastTap = { at: Date.now(), before }
+    void this.renderMedia()
+  }
+
+  /** The hold of "tap, then hold" (the glasses menu): the tap just before it did not mean to change the view. */
+  private undoMediaTap() {
+    const viewer = this.viewer
+    const tap = viewer?.lastTap
+    if (!viewer || !tap) return
+    viewer.lastTap = null
+    if (Date.now() - tap.at > TAP_HOLD_MS) return
+    viewer.zoom = tap.before
+    void this.renderMedia()
+  }
+
+  /** Back to Fit from a zoom or regions; false when already there (a double tap then closes the picture). */
+  private unzoomMedia(): boolean {
+    const viewer = this.viewer
+    if (!viewer?.zoom) return false
+    viewer.zoom = null
+    viewer.lastTap = null
+    void this.renderMedia()
+    return true
+  }
+
+  /**
+   * A swipe on a zoomed picture: in Zoom mode it zooms (down: in, up: out; out past 2x is Fit again), in a
+   * pan mode it moves the view half a screen, in regions it goes to the next or previous region. False at
+   * Fit, where a swipe goes to the next or previous picture.
+   */
+  private swipeZoomed(delta: number): boolean {
+    const viewer = this.viewer
+    const shown = viewer?.shown
+    const zoom = viewer?.zoom
+    if (!viewer || shown?.kind !== 'image' || !zoom) return false
+    viewer.lastTap = null
+    if (zoom.kind === 'regions') {
+      const index = Math.max(0, Math.min(zoom.regions.length - 1, zoom.index + delta))
+      if (index !== zoom.index) { viewer.zoom = { ...zoom, index }; void this.renderMedia() }
+      return true
+    }
+    const steps = zoomSteps(shown.zoom)
+    const view = zoom.mode === 'zoom'
+      ? zoomBy(shown.zoom, steps, zoom.view, delta)
+      : panBy(shown.zoom, steps, zoom.view, zoom.mode === 'panX' ? 'x' : 'y', delta)
+    if (sameView(view, zoom.view)) return true
+    viewer.zoom = view.step === 0 ? null : { ...zoom, view }
+    void this.renderMedia()
+    return true
   }
 
   private stepMedia(delta: number) {
     const viewer = this.viewer
     if (!viewer) return
+    if (this.swipeZoomed(delta)) return
+    viewer.lastTap = null
     const shown = viewer.shown
     // An HTML outline scrolls first; at its ends a swipe moves to the next picture.
     if (shown?.kind === 'text') {
@@ -1206,7 +1330,9 @@ export class GlassesController {
     const count = viewer.items.length > 1 ? `${viewer.index + 1}/${viewer.items.length}` : ''
     // How the picture is drawn; the menu (tap, then hold) changes it.
     const drawn = shown?.kind === 'image' ? `${shown.info.kind}${shown.info.inverted ? ' inv' : ''}` : ''
-    const hint = [drawn, count, viewer.items.length > 1 ? 'swipe: next' : '', '2x: back'].filter(Boolean).join(' · ')
+    if (shown?.kind === 'image' && viewer.zoom) return this.renderZoomed(viewer, media, shown, viewer.zoom)
+    const zoomable = shown?.kind === 'image' && zoomSteps(shown.zoom).length > 1
+    const hint = [drawn, count, viewer.items.length > 1 ? 'swipe: next' : '', zoomable ? 'tap: zoom' : '', '2x: back'].filter(Boolean).join(' · ')
     const hintW = textWidth(hint) + SAFETY_PX + 8
     const label = media.kind === 'html' ? 'HTML' : 'image'
     const head: Box[] = [
@@ -1221,7 +1347,7 @@ export class GlassesController {
       // A different drawing of the same picture is new tiles, so the page is rebuilt and they are sent.
       const drawing = `${info.kind}:${info.inverted ? 'inv' : 'pos'}`
       const tiles: ImageSlot[] = prepared.tiles.map((t, i) => ({ key: `${media.key}@${drawing}#${i}`, x: left + t.x, y: top + t.y, w: t.w, h: t.h, png: t.png }))
-      return this.draw(`${layout}:${drawing}`, head, mediaMenu(info), tiles, ok => {
+      return this.draw(`${layout}:${drawing}`, head, mediaMenu(info, { regions: false }), tiles, ok => {
         // A tile the glasses refused leaves part of a picture up. Show the error instead (a page with no
         // picture containers, which clears the tiles); a tap redraws it from the cached copy.
         if (ok || this.viewer !== viewer || viewer.shown !== shown) return
@@ -1242,6 +1368,36 @@ export class GlassesController {
     }
     const body = !shown ? `Loading ${label}…` : `${shown.message}\n\ntap: try again`
     return this.draw(layout, [...head, { slot: 'body', x: 0, y: rowY(2), w: FULL_W, h: rowsH(7), text: body, brightness: MID }])
+  }
+
+  /**
+   * A zoomed picture or one of its regions, on the whole screen: no header, four containers, and marks
+   * drawn into the picture for what a swipe does (see zoom.ts). The page is only rebuilt when the
+   * picture's place on the screen changes; otherwise only the tiles that changed are sent.
+   */
+  private renderZoomed(viewer: NonNullable<GlassesController['viewer']>, media: Media, shown: Extract<Shown, { kind: 'image' }>, zoom: ZoomState) {
+    const look = { kind: shown.info.kind, inverted: shown.info.inverted }
+    let placed
+    if (zoom.kind === 'regions') {
+      const region = zoom.regions[zoom.index]
+      placed = drawRect(shown.zoom, region, fitScale(region), look)
+    } else {
+      const steps = zoomSteps(shown.zoom)
+      const { step, cx, cy } = zoom.view
+      const rect = viewport(shown.zoom, steps[step].scale, cx, cy)
+      const view = drawRect(shown.zoom, rect, steps[step].scale, look)
+      placed = { ...view, img: markView(view.img, zoom.mode, step, roomAround(shown.zoom, rect)) }
+    }
+    const prepared = toTiles(placed.img)
+    // Keyed by content, so a tile that comes out the same (a mode change that leaves it alone) is not sent again.
+    const tiles: ImageSlot[] = prepared.tiles.map((t, i) => ({ key: `${media.key}#${i}:${crc32(t.png).toString(16)}`, x: placed.x + t.x, y: placed.y + t.y, w: t.w, h: t.h, png: t.png }))
+    const where = `${placed.x},${placed.y},${placed.img.w}x${placed.img.h}`
+    return this.draw(`media-zoom:${media.key}:${where}`, [], mediaMenu(shown.info, { regions: zoom.kind === 'regions' }), tiles, ok => {
+      if (ok || this.viewer !== viewer || viewer.shown !== shown) return
+      viewer.zoom = null
+      viewer.shown = { kind: 'error', message: 'The glasses did not take the picture.' }
+      if (this.screen === 'media') void this.renderMedia()
+    }, true)
   }
 
   /** The time of day at the right end of the header row, or nothing (and no reserved width) when hidden. */
@@ -2034,7 +2190,7 @@ export class GlassesController {
       if (this.recorder.recording || (this.recorder.busy && !this.recorder.paused)) void this.pauseRecording()
       else if (this.recorder.paused) return
       else if (this.screen === 'answer') void this.closeAnswer()
-      else if (this.screen === 'media') void this.closeMedia()
+      else if (this.screen === 'media') { if (!this.unzoomMedia()) void this.closeMedia() }
       else if (this.screen === 'thread') void this.closeThread()
       else if (this.screen === 'compose') { this.screen = 'list'; void this.renderList() }
       else if (this.armed) { this.armed = null; void this.renderList() }
@@ -2046,7 +2202,7 @@ export class GlassesController {
     if (sys === T.LONG_PRESS_EVENT) {
       if (this.latched && !this.recorder.paused) return // hands-free: the touchpad is not held
       this.latched = false // holding to continue a paused hands-free recording goes back to push-to-talk
-      if (this.screen === 'media') return // a picture is being looked at; hold to talk from the thread
+      if (this.screen === 'media') { this.undoMediaTap(); return } // a picture is being looked at; hold to talk from the thread
       if (this.screen === 'list' && this.page && isThreadPage(this.page)) void this.startRecording()
       else if (this.screen === 'list') { if (this.page === 'pinned' || this.page === 'chats') this.jumpToTop() }
       else void this.startRecording()
@@ -2092,6 +2248,8 @@ export class GlassesController {
       }
       // Tap on a picture that failed to load tries again.
       else if (this.screen === 'media' && this.viewer?.shown?.kind === 'error' && !this.composeLocked()) this.loadMedia()
+      // Tap on a picture zooms in, or (zoomed) changes what a swipe does.
+      else if (this.screen === 'media' && !this.composeLocked()) this.tapMedia()
       return
     }
 

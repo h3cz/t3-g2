@@ -274,7 +274,7 @@ export interface PreparedTile extends Tile { png: Uint8Array }
 export interface Prepared extends Size { tiles: PreparedTile[] }
 
 /** A finished picture (already in the display's greys) cut into tiles and encoded. */
-function toTiles(img: Gray): Prepared {
+export function toTiles(img: Gray): Prepared {
   return { w: img.w, h: img.h, tiles: tileGrid(img).map(t => ({ ...t, png: encodePng(crop(img, t)) })) }
 }
 
@@ -454,4 +454,65 @@ export function renderForGlasses(src: Rgba, box: Size, choice: RenderChoice = AU
   const lifted = liftGamma(stretchContrast(scaled), preset.gamma)
   const out = preset.dither ? ditherFloydSteinberg(lifted, preset.levels) : posterize(lifted, preset.levels)
   return { prepared: toTiles(out), info: { detected, kind, inverted, choice } }
+}
+
+/** The most common grey value: the ground a picture (or a part of one) is drawn on. */
+export function dominant(img: Gray): number {
+  const hist = new Uint32Array(256)
+  for (const v of img.data) hist[v]++
+  let peak = 0
+  for (let v = 1; v < 256; v++) if (hist[v] > hist[peak]) peak = v
+  return peak
+}
+
+/**
+ * A part of a picture (already grey, composited, not inverted) drawn for the glasses at `size`, with the
+ * same preset the whole picture gets: the zoomed and region views. `size` must fit in MAX_TILES containers.
+ * Shrinking averages; enlarging repeats pixels, which keeps text edges hard.
+ */
+export function drawGray(img: Gray, size: Size, kind: ImageKind, inverted: boolean): Gray {
+  const preset = PRESETS[kind]
+  let gray = inverted ? invertGray(img) : img
+  const scale = Math.min(size.w / gray.w, size.h / gray.h)
+  if (preset.maxThicken > 0 && scale < 0.5) {
+    const radius = Math.min(preset.maxThicken, Math.ceil((1 / scale - 1) / 2))
+    gray = thicken(gray, radius, dominant(gray) < 128)
+  }
+  const scaled = gray.w === size.w && gray.h === size.h ? gray : scaleGray(gray, size)
+  const lifted = liftGamma(stretchContrast(scaled), preset.gamma)
+  return preset.dither ? ditherFloydSteinberg(lifted, preset.levels) : posterize(lifted, preset.levels)
+}
+
+/**
+ * Area-average downscale of RGBA pixels, weighted by alpha so a transparent pixel's colour does not bleed
+ * into its neighbours. Only shrinks: a target larger than the source on either side keeps the source size.
+ */
+export function shrinkRgba(src: Rgba, to: Size): Rgba {
+  const w = Math.min(src.w, Math.max(1, to.w))
+  const h = Math.min(src.h, Math.max(1, to.h))
+  if (w === src.w && h === src.h) return src
+  const out = new Uint8ClampedArray(w * h * 4)
+  const sx = src.w / w
+  const sy = src.h / h
+  for (let y = 0; y < h; y++) {
+    const y0 = Math.floor(y * sy)
+    const y1 = Math.max(y0 + 1, Math.min(src.h, Math.floor((y + 1) * sy)))
+    for (let x = 0; x < w; x++) {
+      const x0 = Math.floor(x * sx)
+      const x1 = Math.max(x0 + 1, Math.min(src.w, Math.floor((x + 1) * sx)))
+      let r = 0, g = 0, b = 0, a = 0
+      for (let yy = y0; yy < y1; yy++) {
+        for (let xx = x0; xx < x1; xx++) {
+          const i = (yy * src.w + xx) * 4
+          const alpha = src.data[i + 3]
+          r += src.data[i] * alpha; g += src.data[i + 1] * alpha; b += src.data[i + 2] * alpha; a += alpha
+        }
+      }
+      const o = (y * w + x) * 4
+      const n = (y1 - y0) * (x1 - x0)
+      if (a > 0) { out[o] = r / a; out[o + 1] = g / a; out[o + 2] = b / a }
+      out[o + 3] = a / n
+    }
+  }
+  return { w, h, data: out }
 }

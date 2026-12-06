@@ -2,9 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { encodePng, type Rgba } from './raster'
 import type { Media } from './media'
 import {
-  detailSize, headerSize, MAX_DETAIL_PIXELS, MAX_HTML_BYTES, MediaLoader, MEDIA_DEADLINE_MS, OPEN_ON_PHONE, present, rerender, SETTLE_MS, sniffMime, TOO_SLOW,
+  decodeSize, detailSize, headerSize, keepPixels, MAX_DETAIL_PIXELS, MAX_HTML_BYTES, MediaLoader, MEDIA_DEADLINE_MS, OPEN_ON_PHONE, present, rerender, SETTLE_MS, sniffMime, TOO_SLOW,
 } from './mediaView'
 import { transparentLines } from './testImages'
+import { ZOOM_MAX_PIXELS, zoomCap } from './zoom'
 
 const BOX = { w: 576, h: 257 }
 const decode = vi.fn(async (_bytes: Uint8Array, _mime: string, box: { w: number; h: number }): Promise<Rgba> =>
@@ -92,6 +93,32 @@ describe('reading what was downloaded', () => {
     expect(detailSize({ w: 600, h: 300 }, BOX)).toEqual({ w: 600, h: 300 })
     const huge = detailSize({ w: 40_000, h: 1000 }, BOX)
     expect(huge.w * huge.h).toBeLessThanOrEqual(MAX_DETAIL_PIXELS * 1.01)
+  })
+  it('decodes at the size of the zoom copy when that is bigger than the drawing needs', () => {
+    expect(decodeSize({ w: 2000, h: 1000 }, BOX)).toEqual({ w: 2000, h: 1000 })
+    expect(decodeSize({ w: 8000, h: 2000 }, BOX)).toEqual(zoomCap({ w: 8000, h: 2000 }))
+    expect(decodeSize({ w: 32, h: 32 }, BOX)).toEqual({ w: 64, h: 64 }) // small: the fitted size, as before
+  })
+  it('keeps a drawing copy at the detail size and a grey zoom copy at full size; zooming needs no decode', async () => {
+    const decoded: Rgba = { w: 2000, h: 1000, data: new Uint8Array(2000 * 1000 * 4).fill(200).map((v, i) => (i % 4 === 3 ? 255 : v)) }
+    const { source, zoom } = keepPixels(decoded, BOX)
+    expect({ w: source.w, h: source.h }).toEqual(detailSize({ w: 2000, h: 1000 }, BOX))
+    expect({ w: zoom.w, h: zoom.h }).toEqual({ w: 2000, h: 1000 })
+    expect(zoom.data.length).toBe(2000 * 1000) // one byte a pixel
+    expect(zoom.data[0]).toBe(200)
+    // A decoder that ignored the caps still leaves a capped zoom copy.
+    const huge = keepPixels({ w: 3000, h: 2000, data: new Uint8Array(3000 * 2000 * 4).fill(255) }, BOX).zoom
+    expect(huge.w * huge.h).toBeLessThanOrEqual(ZOOM_MAX_PIXELS)
+    const shown = await present(png(), BOX, async () => decoded)
+    if (shown.kind !== 'image') throw new Error('expected a picture')
+    expect({ w: shown.zoom.w, h: shown.zoom.h }).toEqual({ w: 2000, h: 1000 })
+    expect(rerender(shown, BOX, { kind: 'photo', invert: true }).zoom).toBe(shown.zoom)
+  })
+  it('the zoom copy of a transparent picture puts it on the same sheet as its drawing', () => {
+    const lines = transparentLines()
+    const { zoom } = keepPixels(lines, BOX)
+    const clear = Array.from({ length: lines.w * lines.h }, (_, i) => i).find(i => lines.data[i * 4 + 3] === 0)!
+    expect(zoom.data[clear]).toBe(255) // dark ink on a transparent sheet: the sheet is white
   })
   it('a decode failure is a message, not a crash', async () => {
     const shown = await present(png(), BOX, async () => { throw new Error('The picture could not be read.') })

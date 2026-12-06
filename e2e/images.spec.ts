@@ -44,7 +44,7 @@ test('the picture menu (tap, then hold) redraws it as another kind or inverted',
   await expect.poll(pushed).toBe(4)
 
   // The demo bar chart (flat bars on a dark ground) is detected as a diagram, and not inverted: its ground is already dark.
-  expect(await menu()).toEqual(['● Auto (diagram)', 'Diagram', 'Screenshot', 'Photo', 'Invert: off'])
+  expect(await menu()).toEqual(['● Auto (diagram)', 'Diagram', 'Screenshot', 'Photo', 'Invert: off', 'Regions'])
   await glasses.expectText('side', 'diagram')
 
   await glasses.menu(PHOTO)
@@ -62,4 +62,51 @@ test('the picture menu (tap, then hold) redraws it as another kind or inverted',
     const container = containers.find(c => c.containerID === image.containerID)!
     expect({ w: image.width, h: image.height }).toEqual({ w: container.width, h: container.height })
   }
+})
+
+test('zoom: a tap zooms to the whole screen, taps change what a swipe does, swipes pan; Regions steps through; double tap goes back', async ({ page, glasses }) => {
+  const REGIONS = 65
+  const pushed = () => page.evaluate(() => window.__glasses.images.length)
+  const rebuilds = () => page.evaluate(() => window.__glasses.calls.filter(c => c.method === 'rebuildPageContainer').length)
+  const containers = () => page.evaluate(() => window.__glasses.imageContainers.map(c => [c.xPosition, c.yPosition, c.width, c.height]))
+  await page.getByText('Try the demo').click()
+  await page.getByText('Why did CI get slow?').click()
+  await glasses.expectText('body', '▣ image: ci-build-times.png')
+  await glasses.tap()
+  await expect.poll(pushed).toBe(4)
+  await glasses.expectText('side', 'tap: zoom')
+
+  // Zoomed: no header, the four containers cover the whole 576 x 288 screen.
+  await glasses.tap()
+  await expect.poll(pushed).toBe(8)
+  await expect.poll(containers).toEqual([[0, 0, 288, 144], [288, 0, 288, 144], [0, 144, 288, 144], [288, 144, 288, 144]])
+  expect(await glasses.text('head')).toBe('')
+  const zoomedRebuilds = await rebuilds()
+
+  // Pan across: the marks change in two tiles; only those are sent, and the page is not rebuilt.
+  await glasses.tap()
+  await expect.poll(pushed).toBe(10)
+  // A swipe pans half a screen: new tiles, same page.
+  await glasses.swipe()
+  await expect.poll(pushed).toBeGreaterThan(10)
+  expect(await rebuilds()).toBe(zoomedRebuilds)
+  const images = await page.evaluate(() => window.__glasses.images.slice(-2))
+  for (const image of images) expect({ w: image.width, h: image.height }).toEqual({ w: 288, h: 144 })
+
+  // Double tap: back to Fit, header and all.
+  await glasses.doubleTap()
+  await glasses.expectText('head', '▣ image: ci-build-times.png')
+
+  // Regions from the menu: the whole screen again, and a swipe goes to the next region.
+  await glasses.menu(REGIONS)
+  await expect.poll(() => page.evaluate(() => window.__glasses.menu)).toContain('● Regions')
+  expect(await glasses.text('head')).toBe('')
+  const before = await pushed()
+  await glasses.swipe()
+  await expect.poll(pushed).toBeGreaterThan(before)
+
+  await glasses.doubleTap()
+  await glasses.expectText('head', '▣ image: ci-build-times.png')
+  await glasses.doubleTap()
+  await glasses.expectText('head', 'Why did CI get slow?')
 })

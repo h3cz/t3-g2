@@ -19,10 +19,10 @@ describe('the picture menu', () => {
     expect(isMediaMenuItem(MENU_MEDIA + menu.length)).toBe(false)
   })
 
-  it('offers Auto (saying what was detected), each kind, and Invert, marking the one in effect', () => {
-    expect(mediaMenu(info()).map(([, label]) => label)).toEqual(['● Auto (screenshot)', 'Diagram', 'Screenshot', 'Photo', 'Invert: on'])
-    const manual = mediaMenu(info({ kind: 'photo', inverted: false, choice: { kind: 'photo', invert: false } })).map(([, label]) => label)
-    expect(manual).toEqual(['Auto (screenshot)', 'Diagram', 'Screenshot', '● Photo', 'Invert: off'])
+  it('offers Auto (saying what was detected), each kind, Invert and Regions, marking the ones in effect', () => {
+    expect(mediaMenu(info()).map(([, label]) => label)).toEqual(['● Auto (screenshot)', 'Diagram', 'Screenshot', 'Photo', 'Invert: on', 'Regions'])
+    const manual = mediaMenu(info({ kind: 'photo', inverted: false, choice: { kind: 'photo', invert: false } }), { regions: true }).map(([, label]) => label)
+    expect(manual).toEqual(['Auto (screenshot)', 'Diagram', 'Screenshot', '● Photo', 'Invert: off', '● Regions'])
   })
 
   it('a kind sets the kind and keeps the invert flip; Invert toggles the flip; Auto goes back to detection', () => {
@@ -32,5 +32,10 @@ describe('the picture menu', () => {
     expect(mediaMenuAction(invert, { kind: 'photo', invert: true })).toEqual({ type: 'render', choice: { kind: 'photo', invert: false } })
     expect(mediaMenuAction(auto, { kind: 'photo', invert: false })).toEqual({ type: 'render', choice: { kind: 'auto', invert: false } })
     expect(mediaMenuAction(15, AUTO)).toBeNull()
+  })
+
+  it('Regions asks for the region view (picked again, the controller goes back to Fit)', () => {
+    const regions = mediaMenu(info()).find(([, label]) => label === 'Regions')![0]
+    expect(mediaMenuAction(regions, AUTO)).toEqual({ type: 'regions' })
   })
 })

@@ -1,12 +1,14 @@
 import type { FetchedMedia } from '../t3/assets'
 import { htmlOutline, type Media } from './media'
-import { AUTO, fitWithin, renderForGlasses, type Prepared, type RenderChoice, type RenderInfo, type Rgba, type Size } from './raster'
+import { analyse, AUTO, fitWithin, renderForGlasses, shrinkRgba, toGray, type Gray, type Prepared, type RenderChoice, type RenderInfo, type Rgba, type Size } from './raster'
 import { safeSvg } from './svgImage'
+import { ZOOM_MAX_PIXELS, zoomCap } from './zoom'
 
 /** What the full-screen view shows for one piece of media. */
 export type Shown =
-  // `source` is kept so a different rendering (from the menu) needs no second download or decode.
-  | { kind: 'image'; prepared: Prepared; info: RenderInfo; source: Rgba }
+  // `source` is kept so a different rendering (from the menu) needs no second download or decode, and
+  // `zoom` (grey, composited, not inverted, larger) so zooming and panning need neither.
+  | { kind: 'image'; prepared: Prepared; info: RenderInfo; source: Rgba; zoom: Gray }
   | { kind: 'text'; lines: string[] }
   | { kind: 'error'; message: string }
 
@@ -126,9 +128,9 @@ export function checkBeforeDecoding(bytes: Uint8Array, mime: string): void {
   if (size.w * size.h > MAX_PIXELS) throw new Error('Picture too large to show on the glasses.')
 }
 
-/** A picture is decoded at up to this many times its fitted size, so thin strokes can be thickened before the last downscale. */
+/** A picture is drawn from up to this many times its fitted size, so thin strokes can be thickened before the last downscale. */
 export const DETAIL = 3
-/** The decoded size never passes this many pixels (8 MB of RGBA), which is also the most a cached picture keeps. */
+/** The RGBA copy kept for drawing never passes this many pixels (8 MB); the grey zoom copy has its own caps (zoom.ts). */
 export const MAX_DETAIL_PIXELS = 2_000_000
 
 /** The size a picture is decoded at: its fitted size, or up to DETAIL times that when the original is bigger. */
@@ -139,8 +141,30 @@ export function detailSize(natural: Size, box: Size): Size {
 }
 
 /**
- * Decodes a picture into RGBA pixels a little larger than it will be shown (the canvas does the big
- * downscale, which is fast and smooth; see detailSize). Transparency is kept, so the renderer can choose
+ * The size a picture is decoded at: big enough for both its fitted drawing (detailSize) and the zoom
+ * copy (its own size within the zoom caps), whichever is larger.
+ */
+export function decodeSize(natural: Size, box: Size): Size {
+  const detail = detailSize(natural, box)
+  const zoom = zoomCap(natural)
+  return zoom.w * zoom.h >= detail.w * detail.h ? zoom : detail
+}
+
+/**
+ * From freshly decoded pixels: the RGBA copy the fitted drawing is made from (at most detailSize) and
+ * the grey zoom copy (at most the zoom caps). The decoded pixels themselves are not kept.
+ */
+export function keepPixels(decoded: Rgba, box: Size): { source: Rgba; zoom: Gray } {
+  const source = shrinkRgba(decoded, detailSize(decoded, box))
+  const big = decoded.w * decoded.h > ZOOM_MAX_PIXELS ? shrinkRgba(decoded, zoomCap(decoded)) : decoded
+  // Transparent parts go on the sheet their ink needs, the same one the fitted drawing uses.
+  const zoom = toGray(big.data, big.w, big.h, analyse(source).inkDark ? 255 : 0)
+  return { source, zoom }
+}
+
+/**
+ * Decodes a picture into RGBA pixels larger than it will be shown, for thickening and zooming (the
+ * canvas does the big downscale, which is fast and smooth; see decodeSize). Transparency is kept, so the renderer can choose
  * what to put behind it. Browser only. An SVG is drawn through an image element, which neither runs
  * script nor loads anything, and only after the same check page charts pass.
  */
@@ -167,7 +191,7 @@ export async function decodePixels(bytes: Uint8Array, mime: string, box: Size, s
     })
     signal?.throwIfAborted()
     if (!ok || !image.naturalWidth || !image.naturalHeight) throw new Error('The picture could not be read.')
-    const fit = detailSize({ w: image.naturalWidth, h: image.naturalHeight }, box)
+    const fit = decodeSize({ w: image.naturalWidth, h: image.naturalHeight }, box)
     const canvas = document.createElement('canvas')
     canvas.width = fit.w
     canvas.height = fit.h
@@ -194,9 +218,10 @@ export async function present(fetched: FetchedMedia, box: Size, decode = decodeP
       return lines.length ? { kind: 'text', lines } : { kind: 'error', message: OPEN_ON_PHONE }
     }
     signal?.throwIfAborted()
-    const source = await decode(fetched.bytes, mime, box, signal)
+    const decoded = await decode(fetched.bytes, mime, box, signal)
     signal?.throwIfAborted()
-    return { kind: 'image', ...renderForGlasses(source, box, AUTO), source }
+    const { source, zoom } = keepPixels(decoded, box)
+    return { kind: 'image', ...renderForGlasses(source, box, AUTO), source, zoom }
   } catch (error) {
     return { kind: 'error', message: error instanceof Error ? error.message : 'Could not show this.' }
   }

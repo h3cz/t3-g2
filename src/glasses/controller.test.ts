@@ -685,7 +685,7 @@ describe('pictures in a thread', () => {
     await vi.advanceTimersByTimeAsync(50)
     const menuOf = () => (g.pages.at(-1)?.menuObject?.menuItems ?? []).map(i => [i.itemID, i.itemName] as const)
     // The fake decoder's ramp is detected as a photo.
-    expect(menuOf().map(([, name]) => name)).toEqual(['● Auto (photo)', 'Diagram', 'Screenshot', 'Photo', 'Invert: off'])
+    expect(menuOf().map(([, name]) => name)).toEqual(['● Auto (photo)', 'Diagram', 'Screenshot', 'Photo', 'Invert: off', 'Regions'])
     expect(g.peek.sent.get('side')).toContain('photo')
     expect(g.pushed).toHaveBeenCalledTimes(4)
     const id = (name: string) => menuOf().find(([, n]) => n?.endsWith(name))![0]!
@@ -974,6 +974,127 @@ describe('pictures in a thread', () => {
     await g.input.longPress()
     expect(g.peek.screen).toBe('media')
     expect(g.peek.statusRow(false).text).not.toContain('REC')
+  })
+
+  describe('zoom and regions', () => {
+    /** The picture containers of the last page, as [x, y, w, h]. */
+    const containers = (g: ReturnType<typeof setup>) => (lastPage(g).imageObject ?? []).map(c => [c.xPosition, c.yPosition, c.width, c.height])
+    const zoomPeek = (g: ReturnType<typeof setup>) => (g.controller as unknown as { viewer: { zoom: { kind: string; mode?: string; view?: { step: number; cx: number; cy: number }; index?: number } | null } | null }).viewer?.zoom ?? null
+    async function opened() {
+      const g = await openWithPicture(chart())
+      await g.input.tap()
+      await vi.advanceTimersByTimeAsync(50)
+      expect(g.peek.sent.get('side')).toContain('tap: zoom')
+      return g
+    }
+
+    it('a tap zooms to 2x on the whole screen; taps cycle Zoom, Pan across, Pan down; swipes zoom and pan; double tap goes back to Fit, then closes', async () => {
+      const g = await opened()
+      const pages = g.pages.length
+      expect(g.pushed).toHaveBeenCalledTimes(4)
+
+      await g.input.tap()
+      await vi.advanceTimersByTimeAsync(50)
+      expect(zoomPeek(g)).toMatchObject({ kind: 'zoom', mode: 'zoom', view: { step: 1 } })
+      // No header: four containers over the whole 576 x 288 screen.
+      expect(g.peek.sent.has('head')).toBe(false)
+      expect(containers(g)).toEqual([[0, 0, 288, 144], [288, 0, 288, 144], [0, 144, 288, 144], [288, 144, 288, 144]])
+      expect(g.pages.length).toBe(pages + 1)
+      expect(g.pushed).toHaveBeenCalledTimes(8)
+
+      // 2x is the last level the fake 400 x 200 picture offers: zooming further in changes nothing.
+      await g.input.swipe()
+      await vi.advanceTimersByTimeAsync(50)
+      expect(g.pushed).toHaveBeenCalledTimes(8)
+
+      // Pan across: only the tiles whose marks changed go out, and the page is not rebuilt.
+      await g.input.tap()
+      await vi.advanceTimersByTimeAsync(50)
+      expect(zoomPeek(g)).toMatchObject({ mode: 'panX' })
+      expect(g.pages.length).toBe(pages + 1)
+      const afterMode = g.pushed.mock.calls.length
+      expect(afterMode).toBeGreaterThan(8)
+      expect(afterMode).toBeLessThan(12)
+
+      const centre = zoomPeek(g)!.view!.cx
+      await g.input.swipe() // right, half a screen
+      await vi.advanceTimersByTimeAsync(50)
+      expect(zoomPeek(g)!.view!.cx).toBeCloseTo(centre + 100)
+      expect(g.pages.length).toBe(pages + 1)
+      expect(g.pushed.mock.calls.length).toBeGreaterThan(afterMode)
+
+      await g.input.tap()
+      await vi.advanceTimersByTimeAsync(50)
+      expect(zoomPeek(g)).toMatchObject({ mode: 'panY' })
+      await g.input.tap()
+      await vi.advanceTimersByTimeAsync(50)
+      expect(zoomPeek(g)).toMatchObject({ mode: 'zoom' })
+
+      // Zooming out past 2x is Fit again, with its header; a swipe there goes to the next picture again.
+      await g.input.swipeUp()
+      await vi.advanceTimersByTimeAsync(50)
+      expect(zoomPeek(g)).toBeNull()
+      expect(g.peek.sent.get('head')).toContain('chart.png')
+
+      await g.input.tap()
+      await vi.advanceTimersByTimeAsync(50)
+      expect(zoomPeek(g)).not.toBeNull()
+      await g.input.doubleTap()
+      expect(g.peek.screen).toBe('media')
+      expect(zoomPeek(g)).toBeNull()
+      expect(g.peek.sent.get('head')).toContain('chart.png')
+      await g.input.doubleTap()
+      expect(g.peek.screen).toBe('thread')
+      expect(g.media).toHaveBeenCalledTimes(1) // zooming never downloads again
+    })
+
+    it('the tap of "tap, then hold" (opening the menu) does not leave the picture zoomed or change the mode', async () => {
+      const g = await opened()
+      await g.input.tap()
+      await g.input.longPress()
+      expect(zoomPeek(g)).toBeNull()
+
+      // Zoomed: the mode change of the menu's tap is undone too.
+      await g.input.tap()
+      await vi.advanceTimersByTimeAsync(5000)
+      await g.input.tap()
+      expect(zoomPeek(g)).toMatchObject({ mode: 'panX' })
+      await g.input.longPress()
+      expect(zoomPeek(g)).toMatchObject({ mode: 'zoom' })
+
+      // When no hold arrives, picking from the menu undoes that tap instead.
+      await g.input.tap()
+      expect(zoomPeek(g)).toMatchObject({ mode: 'panX' })
+      const invert = (lastPage(g).menuObject?.menuItems ?? []).find(i => i.itemName?.startsWith('Invert'))!.itemID!
+      await g.input.menu(invert)
+      await vi.advanceTimersByTimeAsync(50)
+      expect(zoomPeek(g)).toMatchObject({ kind: 'zoom', mode: 'zoom' })
+      expect(g.peek.sent.has('head')).toBe(false) // still zoomed, now drawn inverted
+    })
+
+    it('Regions in the menu steps through the picture with swipes; double tap goes back to Fit', async () => {
+      const g = await opened()
+      const regions = () => (lastPage(g).menuObject?.menuItems ?? []).find(i => i.itemName?.endsWith('Regions'))!
+      expect(regions().itemName).toBe('Regions')
+      await g.input.menu(regions().itemID!)
+      await vi.advanceTimersByTimeAsync(50)
+      expect(zoomPeek(g)).toMatchObject({ kind: 'regions', index: 0 })
+      expect(regions().itemName).toBe('● Regions')
+      expect(g.peek.sent.has('head')).toBe(false)
+
+      await g.input.swipe()
+      await vi.advanceTimersByTimeAsync(50)
+      expect(zoomPeek(g)).toMatchObject({ index: 1 })
+      await g.input.swipeUp()
+      await g.input.swipeUp() // stops at the first
+      await vi.advanceTimersByTimeAsync(50)
+      expect(zoomPeek(g)).toMatchObject({ index: 0 })
+
+      await g.input.doubleTap()
+      expect(zoomPeek(g)).toBeNull()
+      expect(g.peek.screen).toBe('media')
+      expect(g.peek.sent.get('head')).toContain('chart.png')
+    })
   })
 })
 
