@@ -86,7 +86,7 @@ export function uploadUrl(origin: string, relativeUrl: string): string {
 
 export async function uploadAttachment(net: Net, session: Session, relativeUrl: string, bytes: Uint8Array): Promise<void> {
   const response = await net.fetch(uploadUrl(session.origin, relativeUrl), { method: 'POST', body: bytes as BodyInit })
-  if (!response.ok) throw new Error(`Audio upload failed (${response.status}).`)
+  if (!response.ok) throw new Error(`Upload failed (${response.status}).`)
 }
 
 export interface Descriptor {

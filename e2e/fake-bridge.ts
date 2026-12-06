@@ -20,6 +20,11 @@ export interface FakeGlasses {
   menu: string[]
   /** Every picture pushed to the glasses: container, PNG size, and the PNG's own width and height. */
   images: { containerID?: number; bytes: number; width: number; height: number }[]
+  /**
+   * The phone camera behind `captureImageFromCamera`: 'photo' answers with a 2400 x 1800 JPEG (bigger
+   * than the app sends, so the downscale shows), 'none' answers at once with nothing, like the simulator.
+   */
+  camera: 'photo' | 'none'
 }
 
 declare global {
@@ -33,7 +38,7 @@ declare global {
 /** Runs in the browser before any page script. Must be self-contained (it is serialized). */
 export function installFakeBridge() {
   type TextObject = { containerID?: number; containerName?: string; content?: string }
-  const g: FakeGlasses = { calls: [], text: {}, names: {}, storage: {}, imageContainers: [], images: [], menu: [] }
+  const g: FakeGlasses = { calls: [], text: {}, names: {}, storage: {}, imageContainers: [], images: [], menu: [], camera: 'photo' }
   window.__glasses = g
   const keyOf = (id: number | undefined, name?: string) => name ?? g.names[id ?? -1] ?? String(id)
   const layout = (data: { textObject?: TextObject[]; imageObject?: FakeGlasses['imageContainers']; menuObject?: { menuItems?: { itemName?: string }[] } }) => {
@@ -66,6 +71,20 @@ export function installFakeBridge() {
           const u32 = (at: number) => ((bytes[at] << 24) | (bytes[at + 1] << 16) | (bytes[at + 2] << 8) | bytes[at + 3]) >>> 0
           g.images.push({ containerID: data.containerID as number | undefined, bytes: bytes.length, width: u32(16), height: u32(20) })
           return 0
+        }
+        case 'captureImageFromCamera': {
+          if (g.camera === 'none') return null
+          const canvas = new OffscreenCanvas(2400, 1800)
+          const ctx = canvas.getContext('2d')!
+          ctx.fillStyle = '#284'
+          ctx.fillRect(0, 0, 2400, 1800)
+          ctx.fillStyle = '#fff'
+          ctx.fillRect(300, 300, 1200, 600)
+          const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.95 })
+          const bytes = new Uint8Array(await blob.arrayBuffer())
+          let binary = ''
+          for (const byte of bytes) binary += String.fromCharCode(byte)
+          return { path: '/photos/fake.jpg', name: 'fake.jpg', mimeType: 'image/jpeg', size: bytes.length, base64: btoa(binary) }
         }
         case 'audioControl': return true
         case 'shutDownPageContainer': return true

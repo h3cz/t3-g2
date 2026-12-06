@@ -17,6 +17,10 @@
     {
       "name": "g2-microphone",
       "desc": "Hold the touchpad to record a voice message, which is sent to your T3 thread."
+    },
+    {
+      "name": "camera",
+      "desc": "Snap & Ask: take a photo with your phone's camera and send it, with your spoken question, only to your own paired T3 machine."
     }
   ],
   "supported_languages": [

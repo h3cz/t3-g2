@@ -343,10 +343,10 @@ export class DemoMachine extends Machine {
   }
 
   /** Voice in demo mode: the message shows up, then a reply streams in. Audio is discarded. */
-  override async sendVoice(target: { id: string }) {
+  override async sendVoice(target: { id: string }, _wav?: Uint8Array, _prompt?: string, photo?: unknown) {
     const t = this.threads.get(target.id)
     if (!t) throw new Error('This thread is no longer available.')
-    t.messages = [...t.messages, message('user', '(voice message)')]
+    t.messages = [...t.messages, message('user', photo ? '(photo + voice message)' : '(voice message)')]
     this.touch(t, 'running')
     this.emit(t.shell.id)
     this.reply(t, 'This is demo mode, so your voice message stayed on this device. Pair a T3 machine on your phone to talk to a real agent.')
@@ -382,7 +382,7 @@ export class DemoMachine extends Machine {
     const id = `demo-new-${Date.now()}`
     const t: DemoThread = {
       shell: thread(id, input.title, 'running', input.settings.projectId === 'scratch' ? '' : input.settings.projectId, 0, { activityRunStatus: 'running', activityRunStartedAt: iso(0) }),
-      messages: [message('user', '(voice message)')],
+      messages: [message('user', input.photo ? '(photo + voice message)' : '(voice message)')],
       steps: ['thinking', 'writing reply'],
     }
     this.threads.set(id, t)

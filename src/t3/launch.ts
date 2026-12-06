@@ -25,12 +25,21 @@ export interface Attachment {
   bytes: Uint8Array
 }
 
+/** Image types T3 hands to the model as pictures. Anything else goes up as a plain file. */
+export const IMAGE_TYPES = ['image/gif', 'image/jpeg', 'image/png', 'image/webp'] as const
+/** T3's limit for one image. */
+export const MAX_IMAGE_BYTES = 10 * 1024 * 1024
+
+const isImage = (file: Attachment) => (IMAGE_TYPES as readonly string[]).includes(file.mimeType)
+
 export async function uploadFile(net: Net, session: Session, file: Attachment) {
+  const type = isImage(file) ? 'image' : 'file'
+  if (type === 'image' && file.bytes.byteLength > MAX_IMAGE_BYTES) throw new Error('The photo is too large to send.')
   const upload = await rpc<{ attachmentId: string; relativeUrl: string }>(net, session, 'attachments.createUploadUrl', {
-    type: 'file', name: file.name, mimeType: file.mimeType, sizeBytes: file.bytes.byteLength,
+    type, name: file.name, mimeType: file.mimeType, sizeBytes: file.bytes.byteLength,
   })
   await uploadAttachment(net, session, upload.relativeUrl, file.bytes)
-  return { type: 'file', id: upload.attachmentId, name: file.name, mimeType: file.mimeType, sizeBytes: file.bytes.byteLength }
+  return { type, id: upload.attachmentId, name: file.name, mimeType: file.mimeType, sizeBytes: file.bytes.byteLength }
 }
 
 /** Resolves "scratch" to the server's no-project workspace, creating it on first use. */
@@ -67,6 +76,8 @@ export interface LaunchInput {
   title: string
   text: string
   attachment?: Attachment
+  /** A photo sent with the voice message (Snap & Ask). Goes before the voice in the message. */
+  photo?: Attachment
 }
 
 /** Starts a new thread using the saved defaults. Returns the new thread's id. */
@@ -74,8 +85,9 @@ export async function launchThread(net: Net, session: Session, input: LaunchInpu
   if (!canOperate(session)) throw new ReadOnlyError()
   if (input.attachment?.mimeType.startsWith('audio/')) assertAudible(input.attachment.bytes)
   const modelSelection = pickModel(input.settings, input.config)
-  const [projectId, attachment] = await Promise.all([
+  const [projectId, photo, attachment] = await Promise.all([
     resolveProject(net, session, input.settings.projectId),
+    input.photo ? uploadFile(net, session, input.photo) : Promise.resolve(null),
     input.attachment ? uploadFile(net, session, input.attachment) : Promise.resolve(null),
   ])
   const result = await rpc<{ threadId: string }>(net, session, 'orchestration.launchThread', {
@@ -89,7 +101,7 @@ export async function launchThread(net: Net, session: Session, input: LaunchInpu
     runtimeMode: input.settings.runtimeMode,
     interactionMode: 'default',
     workspaceStrategy: { type: 'root' },
-    initialMessage: { messageId: uuid(), text: input.text, attachments: attachment ? [attachment] : [] },
+    initialMessage: { messageId: uuid(), text: input.text, attachments: [photo, attachment].filter(a => a !== null) },
   })
   return result.threadId
 }

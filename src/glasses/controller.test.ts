@@ -11,11 +11,17 @@ import type { MediaSource } from './media'
 import { GlassesController } from './controller'
 import { encodePng } from './raster'
 import { fetchMedia, MEDIA_ERRORS } from '../t3/assets'
+import { CameraUnavailableError } from '../camera/photo'
+import { PHOTO_TEXT } from '../t3/send'
 import type { Net } from '../net'
 
 /** T3's RPC, for the test that goes through the real download path: only `assets.createUrl` is answered. */
 const rpcCall = vi.fn()
 vi.mock('../t3/rpc', async original => ({ ...(await original<typeof import('../t3/rpc')>()), rpc: (...args: unknown[]) => rpcCall(...args) }))
+
+/** Snap & Ask's camera: the phone's capture and canvas are not in Node, so the whole step is stubbed. */
+const takePhoto = vi.fn()
+vi.mock('../camera/photo', async original => ({ ...(await original<typeof import('../camera/photo')>()), takePhoto: (...args: unknown[]) => takePhoto(...args) }))
 
 /**
  * The controller driven end to end through the SDK event handler it registers, as the glasses deliver
@@ -57,10 +63,10 @@ function setup(sendDelay = 3) {
   /** Pictures pushed to the glasses, by container. */
   const pushed = vi.fn(async (_update: { containerID?: number; imageData?: unknown }) => 0)
   /** Every page layout the glasses were given. */
-  const pages: Array<{ imageObject?: Array<{ width?: number; height?: number; xPosition?: number; yPosition?: number; containerID?: number }> }> = []
-  const sendVoice = vi.fn(async (_thread: { id: string }, _wav: Uint8Array, _prompt: string) => {})
+  const pages: Array<{ imageObject?: Array<{ width?: number; height?: number; xPosition?: number; yPosition?: number; containerID?: number }>; menuObject?: { menuItems?: Array<{ itemID?: number; itemName?: string }> } }> = []
+  const sendVoice = vi.fn(async (_thread: { id: string }, _wav: Uint8Array, _prompt: string, _photo?: { name: string; mimeType: string; bytes: Uint8Array }) => {})
   /** New threads, by the machine that launched them, with the settings each launch was given. */
-  const launch = vi.fn(async (_machineId: string, _input: { settings: { projectId: string; model: string; runtimeMode: string } }) => 'new-thread')
+  const launch = vi.fn(async (_machineId: string, _input: { settings: { projectId: string; model: string; runtimeMode: string }; text?: string; photo?: { mimeType: string } }) => 'new-thread')
   const makeMachine = (id: string, label: string, projects: { id: string; title: string }[]) => lenient({
     id,
     record: { id, label },
@@ -76,7 +82,7 @@ function setup(sendDelay = 3) {
     projects: () => projects,
     config: () => configs[id] ?? Promise.reject(new Error('offline')),
     sendVoice,
-    launch: (input: { settings: { projectId: string; model: string; runtimeMode: string } }) => launch(id, input),
+    launch: (input: { settings: { projectId: string; model: string; runtimeMode: string }; text?: string; photo?: { mimeType: string } }) => launch(id, input),
   })
   /** A machine's server config; by default the server will not say (offline). */
   const configs: Record<string, Promise<ServerConfig> | undefined> = {}
@@ -928,5 +934,171 @@ describe('pictures in a thread', () => {
     await g.input.longPress()
     expect(g.peek.screen).toBe('media')
     expect(g.peek.statusRow(false).text).not.toContain('REC')
+  })
+})
+
+describe('Snap & Ask: a phone photo plus a spoken question', () => {
+  beforeEach(() => { vi.useFakeTimers(); takePhoto.mockReset() })
+  afterEach(() => vi.useRealTimers())
+
+  const MENU_SNAP = 16
+  const photo = { name: 'photo.jpg', mimeType: 'image/jpeg', bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]) }
+  const menuNames = (g: ReturnType<typeof setup>) => (g.pages.at(-1)?.menuObject?.menuItems ?? []).map(i => i.itemName)
+
+  /** Snap & Ask from the menu, with the camera answering `result` once released. */
+  async function snap(g: ReturnType<typeof setup>, result: Promise<unknown> | unknown = photo) {
+    takePhoto.mockImplementation(() => Promise.resolve(result))
+    await g.input.menu(MENU_SNAP)
+  }
+
+  it('is offered in a thread and on the compose screen, not on the thread list', async () => {
+    const g = setup()
+    await g.start()
+    expect(menuNames(g)).not.toContain('Snap & Ask')
+    await g.openFromPhone('a')
+    expect(menuNames(g)).toContain('Snap & Ask')
+    await g.peek.openCompose('thread')
+    expect(menuNames(g)).toContain('Snap & Ask')
+  })
+
+  it('takes the photo, records the question hands-free, and sends both to the thread after the grace period', async () => {
+    const g = setup()
+    await g.start()
+    await g.openFromPhone('a')
+    let release: (value: unknown) => void = () => {}
+    await snap(g, new Promise(resolve => { release = resolve }))
+    expect(g.peek.statusRow(false).text).toBe('📷 take the photo on your phone · double tap: cancel')
+    release(photo)
+    await vi.advanceTimersByTimeAsync(0)
+    await g.input.audio()
+    expect(g.peek.statusRow(false).text).toMatch(/^📷 ● REC .* tap: send/)
+    await g.input.tap() // hands-free: tap sends
+    expect(g.peek.statusRow(false).text).toBe('📷 photo + voice sending in 3 · swipe: send now · tap+hold: cancel')
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(g.sendVoice).toHaveBeenCalledTimes(1)
+    const [thread, , prompt, sentPhoto] = g.sendVoice.mock.calls[0]
+    expect(thread.id).toBe('a')
+    expect(sentPhoto).toBe(photo)
+    expect(prompt).toContain(PHOTO_TEXT)
+    expect(g.peek.notice).toContain('📷 photo +')
+  })
+
+  it('cancel works as with voice: nothing is sent, and the next plain voice message carries no photo', async () => {
+    const g = setup()
+    await g.start()
+    await g.openFromPhone('a')
+    await snap(g)
+    await g.input.audio()
+    await g.input.tap()
+    await g.input.tap() // stop the countdown
+    expect(g.peek.statusRow(false).text).toBe('📷 photo + voice waiting · swipe: send · hold: cancel')
+    await g.input.longPress()
+    expect(g.peek.notice).toBe('Cancelled. Nothing was sent.')
+    await vi.advanceTimersByTimeAsync(WAIT_LIMIT_SECONDS * 2000)
+    expect(g.sendVoice).not.toHaveBeenCalled()
+
+    await g.record()
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(g.sendVoice).toHaveBeenCalledTimes(1)
+    expect(g.sendVoice.mock.calls[0][3]).toBeUndefined()
+  })
+
+  it('the menu cancel during the countdown is named for the photo too', async () => {
+    const g = setup()
+    await g.start()
+    await g.openFromPhone('a')
+    await snap(g)
+    await g.input.audio()
+    await g.input.tap()
+    expect(menuNames(g)).toEqual(['Cancel photo + voice'])
+    await g.input.menu(MENU_CANCEL_SEND)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(g.sendVoice).not.toHaveBeenCalled()
+  })
+
+  it('discarding the question drops the photo with it', async () => {
+    const g = setup()
+    await g.start()
+    await g.openFromPhone('a')
+    await snap(g)
+    await g.input.audio()
+    await g.input.doubleTap() // pause
+    await g.input.swipe() // discard
+    expect(g.peek.notice).toBe('Recording discarded.')
+    await g.record()
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(g.sendVoice.mock.calls[0][3]).toBeUndefined()
+  })
+
+  it('with no camera (the simulator) it says so and records nothing', async () => {
+    const g = setup()
+    await g.start()
+    await g.openFromPhone('a')
+    takePhoto.mockRejectedValue(new CameraUnavailableError())
+    await g.input.menu(MENU_SNAP)
+    expect(g.peek.notice).toBe('Camera unavailable on this phone.')
+    expect(g.peek.statusRow(false).text).toBe('Camera unavailable on this phone.')
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(g.sendVoice).not.toHaveBeenCalled()
+  })
+
+  it('backing out of the camera records nothing', async () => {
+    const g = setup()
+    await g.start()
+    await g.openFromPhone('a')
+    await snap(g, null)
+    expect(g.peek.notice).toBe('No photo taken.')
+    await g.input.audio()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(g.sendVoice).not.toHaveBeenCalled()
+  })
+
+  it('a photo taken after the glasses moved to another thread is discarded, not sent there', async () => {
+    const g = setup()
+    await g.start()
+    await g.openFromPhone('a')
+    let release: (value: unknown) => void = () => {}
+    await snap(g, new Promise(resolve => { release = resolve }))
+    await g.openFromPhone('b')
+    release(photo)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(g.peek.notice).toBe('Photo discarded: you left that screen.')
+    await g.input.audio()
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(g.sendVoice).not.toHaveBeenCalled()
+  })
+
+  it('a double tap gives up on a camera that never answers; a late photo is ignored', async () => {
+    const g = setup()
+    await g.start()
+    await g.openFromPhone('a')
+    let release: (value: unknown) => void = () => {}
+    await snap(g, new Promise(resolve => { release = resolve }))
+    await g.input.doubleTap()
+    expect(g.peek.notice).toBe('Snap & Ask cancelled.')
+    expect(g.peek.screen).toBe('thread') // the double tap did not also close the thread
+    release(photo)
+    await vi.advanceTimersByTimeAsync(0)
+    await g.input.audio()
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(g.sendVoice).not.toHaveBeenCalled()
+  })
+
+  it('from the compose screen, the new thread launches with the photo and the voice', async () => {
+    const g = setup()
+    await g.start()
+    await g.peek.openCompose('thread')
+    await snap(g)
+    await g.input.audio()
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(g.launch).toHaveBeenCalledTimes(1)
+    const [machineId, input] = g.launch.mock.calls[0]
+    expect(machineId).toBe('m1')
+    expect(input.photo).toBe(photo)
+    expect(input.text).toContain(PHOTO_TEXT)
   })
 })
