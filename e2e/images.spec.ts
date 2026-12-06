@@ -45,7 +45,7 @@ test('the picture menu (tap, then hold) redraws it as another kind or inverted',
   await expect.poll(pushed).toBe(4)
 
   // The demo bar chart (flat bars on a dark ground) is detected as a diagram, and not inverted: its ground is already dark.
-  expect(await menu()).toEqual(['● Auto (diagram)', 'Diagram', 'Screenshot', 'Photo', 'Invert: off', 'Regions'])
+  expect(await menu()).toEqual(['● Auto (diagram)', 'Diagram', 'Screenshot', 'Photo', 'Invert: off', 'Regions', 'Ask about it', 'Read text'])
   await glasses.expectText('side', 'diagram')
 
   await glasses.menu(PHOTO)

@@ -685,7 +685,7 @@ describe('pictures in a thread', () => {
     await vi.advanceTimersByTimeAsync(50)
     const menuOf = () => (g.pages.at(-1)?.menuObject?.menuItems ?? []).map(i => [i.itemID, i.itemName] as const)
     // The fake decoder's ramp is detected as a photo.
-    expect(menuOf().map(([, name]) => name)).toEqual(['● Auto (photo)', 'Diagram', 'Screenshot', 'Photo', 'Invert: off', 'Regions'])
+    expect(menuOf().map(([, name]) => name)).toEqual(['● Auto (photo)', 'Diagram', 'Screenshot', 'Photo', 'Invert: off', 'Regions', 'Ask about it', 'Read text'])
     expect(g.peek.sent.get('side')).toContain('photo')
     expect(g.pushed).toHaveBeenCalledTimes(4)
     const id = (name: string) => menuOf().find(([, n]) => n?.endsWith(name))![0]!
@@ -1170,6 +1170,237 @@ describe('pictures in a thread', () => {
       expect(zoomPeek(g)).toBeNull()
       expect(g.peek.screen).toBe('media')
       expect(g.peek.sent.get('head')).toContain('chart.png')
+    })
+  })
+
+  describe('asking about a picture', () => {
+    const menuOf = (g: ReturnType<typeof setup>) => (lastPage(g).menuObject?.menuItems ?? []).map(i => [i.itemID!, i.itemName!] as const)
+    const pick = (g: ReturnType<typeof setup>, label: string) => {
+      const item = menuOf(g).find(([, name]) => name === label)
+      if (!item) throw new Error(`no "${label}" in ${JSON.stringify(menuOf(g))}`)
+      return g.input.menu(item[0])
+    }
+    const viewerPeek = (g: ReturnType<typeof setup>) => (g.controller as unknown as { viewer: { zoom: { kind: string; index?: number; regions?: unknown[] } | null } | null; ask: { phase: string; hidden: boolean } | null })
+    const answer = (text: string): ThreadMessage[] => [
+      { id: 'q', role: 'user', text: 'question', streaming: false, createdAt: at },
+      { id: 'r', role: 'assistant', text, streaming: false, createdAt: at },
+    ]
+    /** The picture is open full screen; the threads asks start are followed through `live` (by thread id). */
+    async function onPicture(config?: Promise<ServerConfig>) {
+      const g = await openWithPicture(chart())
+      if (config) g.configs.m1 = config
+      const live: Record<string, (live: ThreadLive) => void> = {}
+      const closed: string[] = []
+      g.machines.m1.openThread = (threadId: string, onLive: (live: ThreadLive) => void) => {
+        live[threadId] = onLive
+        return { close() { closed.push(threadId) } }
+      }
+      let n = 0
+      g.launch.mockImplementation(async () => `ask-${++n}`)
+      await g.input.tap()
+      await vi.advanceTimersByTimeAsync(50)
+      expect(g.peek.screen).toBe('media')
+      // The asked threads are not in the feed here, so a reply counts once it has stayed the same for a moment.
+      const reply = (threadId: string, text: string) => { live[threadId]({ ...emptyLive(), sequence: 2, messages: answer(text) }); return vi.advanceTimersByTimeAsync(3_500) }
+      return { g, live, closed, reply }
+    }
+    const TRAILER = '```glasses-json\n{"regions":[{"label":"May spike","box":[0.5,0.1,0.25,0.5]},{"label":"legend","box":[0,0.75,0.3,0.25]}]}\n```'
+
+    it('Ask about it records the question hands-free, sends it with the picture to a new thread, and shows the answer with Zoom to', async () => {
+      const { g, reply } = await onPicture()
+      await pick(g, 'Ask about it')
+      await g.input.audio()
+      expect(g.peek.sent.get('head')).toContain('Ask: chart.png')
+      expect(g.peek.sent.get('status')).toContain('● REC')
+      // A swipe while recording neither changes the picture nor loses the question.
+      await g.input.swipe()
+      expect(g.peek.sent.get('status')).toContain('● REC')
+
+      await g.input.tap() // send, then the usual grace period
+      expect(g.peek.sent.get('status')).toContain('sending in')
+      await g.input.swipe() // send now: no picture is on screen to swipe through
+      await vi.advanceTimersByTimeAsync(50)
+      expect(g.launch).toHaveBeenCalledTimes(1)
+      const [machineId, input] = g.launch.mock.calls[0] as unknown as [string, { text: string; title: string; attachment?: { mimeType: string }; photo?: { mimeType: string; name: string }; settings: { projectId: string } }]
+      expect(machineId).toBe('m1')
+      expect(input.text).toContain('My spoken question (the attached WAV) is about a picture')
+      expect(input.text).toContain('glasses-json')
+      expect(input.attachment?.mimeType).toBe('audio/wav')
+      expect(input.photo).toMatchObject({ mimeType: 'image/png', name: 'chart.png' })
+      expect(input.settings.projectId).toBe('scratch')
+      expect(g.sendVoice).not.toHaveBeenCalled() // the thread the picture is in is left alone
+      expect(g.peek.sent.get('status')).toContain('waiting for the answer')
+
+      await vi.advanceTimersByTimeAsync(11_000)
+      expect(g.peek.sent.get('status')).toContain('still waiting')
+      await reply('ask-1', `Build time doubled in May.\n\n${TRAILER}`)
+      expect(g.peek.sent.get('body')).toContain('Build time doubled in May.')
+      expect(g.peek.sent.get('body')).toContain('2 regions')
+      expect(g.peek.sent.get('body')).not.toContain('glasses-json')
+      expect(menuOf(g).map(([, name]) => name)).toEqual(['Zoom to: May spike', 'Zoom to: legend', 'Back to picture'])
+
+      await pick(g, 'Zoom to: legend')
+      await vi.advanceTimersByTimeAsync(50)
+      expect(viewerPeek(g).viewer?.zoom).toMatchObject({ kind: 'regions', index: 1 })
+      expect(viewerPeek(g).viewer?.zoom?.regions).toHaveLength(2)
+      expect(g.peek.sent.has('head')).toBe(false) // the zoomed picture, whole screen
+      await g.input.swipeUp() // the other region
+      await vi.advanceTimersByTimeAsync(50)
+      expect(viewerPeek(g).viewer?.zoom).toMatchObject({ index: 0 })
+
+      await pick(g, 'Show answer')
+      await vi.advanceTimersByTimeAsync(50)
+      expect(g.peek.sent.get('body')).toContain('Build time doubled in May.')
+      await g.input.doubleTap() // the answer is put aside: back to the picture
+      expect(g.peek.screen).toBe('media')
+      expect(g.peek.sent.get('head')).toContain('image: chart.png')
+      await g.input.doubleTap()
+      expect(g.peek.screen).toBe('thread')
+      expect(g.media).toHaveBeenCalledTimes(2) // the picture, and its bytes for the agent
+    })
+
+    it('Read text sends at once with a transcription prompt; double tap while waiting stops, and a late answer is ignored', async () => {
+      const { g, closed, reply } = await onPicture()
+      await pick(g, 'Read text')
+      await vi.advanceTimersByTimeAsync(50)
+      expect(g.launch).toHaveBeenCalledTimes(1)
+      const input = g.launch.mock.calls[0][1] as { text: string; attachment?: unknown; photo?: unknown }
+      expect(input.text).toContain('Transcribe the readable text')
+      expect(input.attachment).toBeUndefined()
+      expect(input.photo).toBeDefined()
+      expect(g.peek.sent.get('head')).toContain('Read text: chart.png')
+      expect(g.peek.sent.get('status')).toContain('double tap: cancel')
+
+      await g.input.doubleTap()
+      expect(closed).toEqual(['ask-1'])
+      expect(viewerPeek(g).ask).toBeNull()
+      expect(g.peek.screen).toBe('media')
+      expect(g.peek.sent.get('head')).toContain('Stopped waiting')
+      await reply('ask-1', 'TOO LATE')
+      expect(g.peek.sent.get('body') ?? '').not.toContain('TOO LATE')
+    })
+
+    it('with no answer in time, the wait ends with a message; the thread keeps going on the machine', async () => {
+      const { g, closed } = await onPicture()
+      await pick(g, 'Read text')
+      await vi.advanceTimersByTimeAsync(60_500)
+      expect(viewerPeek(g).ask).toMatchObject({ phase: 'failed' })
+      expect(g.peek.sent.get('body')).toContain('No answer after 60 s')
+      expect(closed).toEqual(['ask-1'])
+      await g.input.doubleTap()
+      expect(g.peek.sent.get('head')).toContain('image: chart.png')
+    })
+
+    it('an agent stopped on an approval is shown as such while the glasses wait', async () => {
+      const { g, live } = await onPicture()
+      await pick(g, 'Read text')
+      await vi.advanceTimersByTimeAsync(50)
+      live['ask-1']({ ...emptyLive(), sequence: 2, messages: [], requests: [{ kind: 'approval', requestId: '1', itemId: 'i', what: 'Read a file?', detail: '', options: [] }] })
+      await vi.advanceTimersByTimeAsync(400)
+      expect(g.peek.sent.get('body')).toContain('Waiting for an approval in T3')
+    })
+
+    it('Ask council is offered when the machine has Claude and Codex, and asks both: answers A and B', async () => {
+      const both = Promise.resolve<ServerConfig>({
+        models: [{ instanceId: 'claudeAgent', provider: 'Claude', slug: 'opus', name: 'Opus' }, { instanceId: 'codex', provider: 'Codex', slug: 'gpt', name: 'GPT' }],
+        defaultModel: { instanceId: 'claudeAgent', model: 'opus' }, defaultRuntimeMode: null,
+      })
+      const { g, reply } = await onPicture(both)
+      await pick(g, 'Ask council (A/B)')
+      await vi.advanceTimersByTimeAsync(0)
+      await g.input.audio()
+      expect(g.peek.sent.get('body')).toContain('A · Claude and B · Codex')
+      await g.input.tap()
+      await g.input.swipe()
+      await vi.advanceTimersByTimeAsync(50)
+      expect(g.launch).toHaveBeenCalledTimes(2)
+      const settings = g.launch.mock.calls.map(([, input]) => (input.settings as unknown as { instanceId: string; model: string }))
+      expect(settings.map(s => `${s.instanceId}/${s.model}`)).toEqual(['claudeAgent/opus', 'codex/gpt'])
+
+      await reply('ask-1', `A says May.\n\n${TRAILER}`)
+      expect(g.peek.sent.get('body')).toContain('Thinking…') // B has not answered yet
+      await reply('ask-2', 'B agrees.')
+      const body = g.peek.sent.get('body')!
+      expect(body).toContain('── A · Claude ──')
+      expect(body).toContain('A says May.')
+      expect(body).toContain('── B · Codex ──')
+      expect(body).toContain('B agrees.')
+      expect(menuOf(g).map(([, name]) => name)).toContain('Zoom to: A: May spike')
+    })
+
+
+    it('without both providers there is no council in the menu', async () => {
+      const { g } = await onPicture()
+      expect(menuOf(g).map(([, name]) => name)).not.toContain('Ask council (A/B)')
+      expect(menuOf(g).map(([, name]) => name)).toEqual(expect.arrayContaining(['Ask about it', 'Read text']))
+    })
+
+    it('a read-only pairing gets a clear message, and nothing is started', async () => {
+      const { g } = await onPicture()
+      g.state.machines[0].canOperate = false
+      await pick(g, 'Ask about it')
+      await vi.advanceTimersByTimeAsync(50)
+      expect(g.peek.sent.get('body')).toContain('orchestration:operate')
+      expect(g.launch).not.toHaveBeenCalled()
+      await g.input.doubleTap()
+      expect(g.peek.sent.get('head')).toContain('image: chart.png')
+    })
+
+    it('cancelling the question in its grace period (tap, then hold) starts nothing and goes back to the picture', async () => {
+      const { g } = await onPicture()
+      await pick(g, 'Ask about it')
+      await g.input.audio()
+      await g.input.tap()
+      expect(g.peek.sent.get('status')).toContain('sending in')
+      await g.input.tap()
+      await g.input.longPress()
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(g.launch).not.toHaveBeenCalled()
+      expect(viewerPeek(g).ask).toBeNull()
+      expect(g.peek.screen).toBe('media')
+    })
+
+    it('a reply before a tool call is not taken as the answer: one from a thread not in the feed must settle first', async () => {
+      const { g, live, reply } = await onPicture()
+      await pick(g, 'Read text')
+      await vi.advanceTimersByTimeAsync(50)
+      live['ask-1']({ ...emptyLive(), sequence: 2, messages: answer('Let me open the file.') })
+      await vi.advanceTimersByTimeAsync(1000)
+      live['ask-1']({ ...emptyLive(), sequence: 3, messages: answer('Let me open the file.'), steps: [{ id: 's', label: '$ cat chart.png', status: 'running', ordinal: 1 }] })
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(viewerPeek(g).ask).toMatchObject({ phase: 'waiting' })
+      await reply('ask-1', 'TITLE\nQuarterly build times')
+      expect(viewerPeek(g).ask).toMatchObject({ phase: 'done' })
+      expect(g.peek.sent.get('body')).toContain('Quarterly build times')
+      expect(g.peek.sent.get('body')).not.toContain('Let me open the file.')
+    })
+
+    it('a paused question resumes with a hold and goes out on release', async () => {
+      const { g } = await onPicture()
+      await pick(g, 'Ask about it')
+      await g.input.audio()
+      await g.input.doubleTap()
+      expect(g.peek.sent.get('status')).toContain('paused')
+      await g.input.longPress()
+      await g.input.audio()
+      expect(g.peek.sent.get('status')).toContain('● REC')
+      await g.input.release()
+      expect(g.peek.sent.get('status')).toContain('sending in')
+      await vi.advanceTimersByTimeAsync(3500)
+      expect(g.launch).toHaveBeenCalledTimes(1)
+    })
+
+    it('a question discarded while paused (double tap, then swipe) starts nothing', async () => {
+      const { g } = await onPicture()
+      await pick(g, 'Ask about it')
+      await g.input.audio()
+      await g.input.doubleTap() // pause
+      expect(g.peek.sent.get('status')).toContain('paused')
+      await g.input.swipe() // discard
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(g.launch).not.toHaveBeenCalled()
+      expect(viewerPeek(g).ask).toBeNull()
+      expect(g.peek.screen).toBe('media')
     })
   })
 })

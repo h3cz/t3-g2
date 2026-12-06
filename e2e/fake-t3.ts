@@ -36,6 +36,8 @@ export interface FakeMachine {
   models: string[]
   /** What `attachments.createUploadUrl` hands back as the upload path. */
   uploadPath?: string
+  /** The scopes a pairing is granted; operate access by default. */
+  scope?: string
 }
 
 export interface Recorded {
@@ -88,6 +90,15 @@ export class FakeT3 {
 
   /** RPC tags whose answers are held back until released (to catch the app mid-request). */
   private gates = new Map<string, Promise<void>>()
+  /** Threads the app started, by id: they load like any other thread. */
+  private launched = new Map<string, FakeThread>()
+  /** The reply a started thread gives, from what it was started with; none leaves it without one. */
+  private answer: ((launch: Record<string, unknown>) => string | undefined) | null = null
+
+  /** Threads the app starts from now on reply as `answer` says. */
+  answerLaunches(answer: (launch: Record<string, unknown>) => string | undefined) {
+    this.answer = answer
+  }
 
   private constructor(readonly machines: FakeMachine[]) {}
 
@@ -137,13 +148,14 @@ export class FakeT3 {
     const path = url.pathname
     if (path === '/.well-known/t3/environment') return json({ environmentId: m.environmentId, label: m.label })
     if (path === '/oauth/token') {
-      return json({ access_token: `token-${m.environmentId}`, expires_in: 3600, scope: 'orchestration:read orchestration:operate' })
+      return json({ access_token: `token-${m.environmentId}`, expires_in: 3600, scope: m.scope ?? 'orchestration:read orchestration:operate' })
     }
     if (path === '/api/auth/websocket-ticket') return json({ ticket: `ticket-${m.environmentId}` })
     if (path === '/api/orchestration/shell') return json({ threads: m.threads.map(shellThread), projects: m.projects })
     const thread = /^\/api\/orchestration\/threads\/([^/]+)\/bounded$/.exec(path)
     if (thread) {
-      const t = m.threads.find(x => x.id === decodeURIComponent(thread[1]))
+      const id = decodeURIComponent(thread[1])
+      const t = m.threads.find(x => x.id === id) ?? this.launched.get(id)
       return t ? json(threadSnapshot(t)) : json({ error: 'no such thread' }, 404)
     }
     if (method === 'POST' && path.startsWith('/api/attachments/')) {
@@ -185,8 +197,11 @@ export class FakeT3 {
           return ok({ attachmentId: `att-${this.rpcs.length}`, relativeUrl: m.uploadPath ?? `/api/attachments/upload-${this.rpcs.length}` })
         case 'projects.ensureScratch':
           return ok({ projectId: `scratch-${m.environmentId}` })
-        case 'orchestration.launchThread':
-          return ok({ threadId: String(payload.threadId) })
+        case 'orchestration.launchThread': {
+          const threadId = String(payload.threadId)
+          this.launched.set(threadId, { id: threadId, title: String(payload.title), projectId: String(payload.projectId), reply: this.answer?.(payload) })
+          return ok({ threadId })
+        }
         case 'orchestration.dispatchCommand':
           return ok({ sequence: 2 })
         default:
