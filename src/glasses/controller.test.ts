@@ -2328,3 +2328,138 @@ describe('Snap & Ask: a phone photo plus a spoken question', () => {
     expect(input.text).toContain(PHOTO_TEXT)
   })
 })
+
+describe('smart quick replies: answers suggested from the agent\'s last message', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  const MENU_QUICK = 40
+  const MENU_SMART = 50
+  const at = '2026-12-06T10:00:00.000Z'
+  const user = (id: string, text: string): ThreadMessage => ({ id, role: 'user', text, streaming: false, createdAt: at })
+  const agent = (id: string, text: string, streaming = false): ThreadMessage => ({ id, role: 'assistant', text, streaming, createdAt: at })
+  const menuOf = (g: ReturnType<typeof setup>) => (g.pages.at(-1)?.menuObject?.menuItems ?? []).map(i => [i.itemID!, i.itemName!] as const)
+  const names = (g: ReturnType<typeof setup>) => menuOf(g).map(([, name]) => name)
+
+  /** Thread A opened, its live updates in the test's hands, and text sends recorded. */
+  async function openA(messages: ThreadMessage[], live: Partial<ThreadLive> = {}) {
+    const g = setup()
+    let push: (live: ThreadLive) => void = () => {}
+    g.machines.m1.openThread = (_threadId: string, onLive: (live: ThreadLive) => void) => {
+      push = onLive
+      queueMicrotask(() => onLive({ ...emptyLive(), sequence: 1, messages, ...live }))
+      return { close() {} }
+    }
+    const sendText = vi.fn(async (_thread: { id: string }, _text: string) => {})
+    Object.assign(g.machines.m1, { sendText })
+    await g.start()
+    await g.openFromPhone('a')
+    await vi.advanceTimersByTimeAsync(400)
+    const update = async (next: Partial<ThreadLive>) => { push({ ...emptyLive(), sequence: 2, messages, ...next }); await vi.advanceTimersByTimeAsync(400) }
+    return { g, sendText, update }
+  }
+
+  it('suggestions come first, marked, then the fixed replies, all within 10 items', async () => {
+    const { g } = await openA([user('u1', 'theme it'), agent('a1', 'I can theme either side.\n\nThemes: glasses look, phone colours, or both?')])
+    expect(names(g)).toEqual(['Record hands-free', 'Snap & Ask', '▷ Glasses look', '▷ Phone colours', '▷ Both', 'Continue', 'Ship it', 'Explain briefly', 'Stop and summarize'])
+    expect(menuOf(g).slice(2, 5).map(([id]) => id)).toEqual([MENU_SMART, MENU_SMART + 1, MENU_SMART + 2])
+    expect(menuOf(g).length).toBeLessThanOrEqual(10)
+    for (const name of names(g)) expect(new TextEncoder().encode(name).length).toBeLessThanOrEqual(32)
+  })
+
+  it('picking one sends its full text through the normal send path, and the notice shows the label', async () => {
+    const { g, sendText } = await openA([agent('a1', 'Want me to open a PR?')])
+    expect(names(g)).toEqual(expect.arrayContaining(['▷ Yes, do it', '▷ No']))
+    await g.input.menu(MENU_SMART)
+    expect(sendText).toHaveBeenCalledTimes(1)
+    expect(sendText.mock.calls[0][0]).toMatchObject({ id: 'a' })
+    expect(sendText.mock.calls[0][1]).toBe('Yes, do it.')
+    expect(g.peek.notice).toBe('● sent: Yes, do it')
+  })
+
+  it('a long option is cut in the menu but sent whole', async () => {
+    const { g, sendText } = await openA([agent('a1', 'Which approach do you prefer?\n1. Batch every write through one queue in the sync layer\n2. Patch the retry loop')])
+    const [first] = names(g).filter(n => n.startsWith('▷'))
+    expect(first).toMatch(/^▷ 1\. Batch every write.*…$/)
+    await g.input.menu(MENU_SMART)
+    expect(sendText.mock.calls[0][1]).toBe('Go with option 1: Batch every write through one queue in the sync layer')
+  })
+
+  it('a menu full of actions keeps the first two fixed replies: suggestions give way', async () => {
+    const options = 'Pick one:\n1. Alpha\n2. Beta\n3. Gamma\n4. Delta'
+    const { g } = await openA([agent('a1', options)])
+    // Voice (2) + 4 suggestions + 4 fixed = 10.
+    expect(names(g)).toEqual(['Record hands-free', 'Snap & Ask', '▷ 1. Alpha', '▷ 2. Beta', '▷ 3. Gamma', '▷ 4. Delta', 'Continue', 'Ship it', 'Explain briefly', 'Stop and summarize'])
+    // Five fixed replies: suggestions take only the room left, and every fixed reply stays.
+    const h = await openA([agent('a1', options)])
+    h.g.state.settings = { ...h.g.state.settings, quickReplies: ['One', 'Two', 'Three', 'Four', 'Five'] }
+    await h.update({})
+    expect(names(h.g)).toEqual(['Record hands-free', 'Snap & Ask', '▷ 1. Alpha', '▷ 2. Beta', '▷ 3. Gamma', 'One', 'Two', 'Three', 'Four', 'Five'])
+  })
+
+  it('with an alert and a picture taking room, a yes/no pair still shows and only the last fixed replies give way', async () => {
+    const { g, update } = await openA([agent('a1', 'Here is the chart. Does it look right?')])
+    const peek = g.controller as unknown as { quickMenu(room: number): Array<[number, string]> }
+    g.state.settings = { ...g.state.settings, quickReplies: ['One', 'Two', 'Three', 'Four', 'Five'] }
+    await update({})
+    // Six items of room (voice 2, alert 1, picture 1): two suggestions and the first four fixed replies.
+    expect(peek.quickMenu(6).map(([, name]) => name)).toEqual(['▷ Yes', '▷ No', 'One', 'Two', 'Three', 'Four'])
+    // Hardly any room: the first two fixed replies win.
+    expect(peek.quickMenu(2).map(([, name]) => name)).toEqual(['One', 'Two'])
+    expect(peek.quickMenu(3).map(([, name]) => name)).toEqual(['▷ Yes', 'One', 'Two'])
+  })
+
+  it('no suggestions while the agent works, while a question waits, or after the user replied', async () => {
+    const { g, update } = await openA([agent('a1', 'Want me to open a PR?')])
+    expect(names(g)).toContain('▷ Yes, do it')
+
+    g.threads.get('a')!.status = 'running'
+    await update({})
+    expect(names(g).some(n => n.startsWith('▷'))).toBe(false)
+    expect(names(g)).toContain('Continue')
+    g.threads.get('a')!.status = 'idle'
+
+    await update({ requests: [{ kind: 'approval', requestId: 'r1', itemId: 'i1', what: 'Run a command?', detail: 'ls', options: [] } as unknown as ThreadLive['requests'][number]] })
+    expect(names(g).some(n => n.startsWith('▷'))).toBe(false)
+
+    await update({ messages: [agent('a1', 'Want me to open a PR?'), user('u2', 'yes')] })
+    expect(names(g).some(n => n.startsWith('▷'))).toBe(false)
+  })
+
+  it('a reply that is still streaming changes nothing; the menu changes once it settles', async () => {
+    const { g, update } = await openA([user('u1', 'go')])
+    const before = g.pages.length
+    await update({ messages: [user('u1', 'go'), agent('a1', 'Want me', true)] })
+    await update({ messages: [user('u1', 'go'), agent('a1', 'Want me to open', true)] })
+    await update({ messages: [user('u1', 'go'), agent('a1', 'Want me to open a PR?', true)] })
+    expect(g.pages.length).toBe(before)
+    await update({ messages: [user('u1', 'go'), agent('a1', 'Want me to open a PR?')] })
+    expect(g.pages.length).toBe(before + 1)
+    expect(names(g)).toContain('▷ Yes, do it')
+  })
+
+  it('a suggestion for an older message is not sent once a newer one arrived', async () => {
+    const { g, sendText, update } = await openA([agent('a1', 'Want me to open a PR?')])
+    const shown = { ...(g.controller as unknown as { smartShown: unknown }) }.smartShown
+    // A newer reply lands; the menu the user is looking at could still be the old one.
+    await update({ messages: [agent('a1', 'Want me to open a PR?'), user('u2', 'hmm'), agent('a2', 'Ready to ship?')] })
+    ;(g.controller as unknown as { smartShown: unknown }).smartShown = shown
+    await g.input.menu(MENU_SMART)
+    expect(sendText).not.toHaveBeenCalled()
+    expect(g.peek.notice).toBe('That suggestion is out of date. Nothing sent.')
+  })
+
+  it('a suggestion that repeats a fixed reply is not shown twice', async () => {
+    const { g } = await openA([agent('a1', 'Continue, or stop and summarize?')])
+    expect(names(g).filter(n => /continue/i.test(n))).toEqual(['Continue'])
+    expect(names(g).some(n => n.startsWith('▷'))).toBe(false)
+  })
+
+  it('fixed quick replies still send exactly as before', async () => {
+    const { g, sendText } = await openA([agent('a1', 'Done, all green.')])
+    expect(names(g).some(n => n.startsWith('▷'))).toBe(false)
+    await g.input.menu(MENU_QUICK)
+    expect(sendText.mock.calls[0][1]).toBe('Continue')
+    expect(g.peek.notice).toBe('● sent: Continue')
+  })
+})
