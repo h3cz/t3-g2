@@ -8,10 +8,10 @@ import type { ServerConfig } from '../t3/serverConfig'
 import type { PinnedThread, ThreadMessage } from '../t3/types'
 import { emptyLive, type ThreadLive } from '../t3/activity'
 import type { MediaSource } from './media'
-import { GlassesController, SNAP_CAPTURE_MS } from './controller'
+import { GlassesController, PHONE_PROMPT_CAMERA, PHONE_PROMPT_READY, SNAP_CAPTURE_MS } from './controller'
 import { DestinationChangedError } from '../t3/launch'
 import { encodePng } from './raster'
-import { textWidth } from './font'
+import { SAFETY_PX, SCREEN_W, textWidth } from './font'
 import { fetchMedia, MEDIA_ERRORS } from '../t3/assets'
 import { CameraUnavailableError } from '../camera/photo'
 import { PHOTO_TEXT } from '../t3/send'
@@ -104,6 +104,8 @@ function setup(sendDelay = 3) {
     audioControl: async () => true,
   })
   let openHandler: OpenHandler = () => false
+  /** What the phone page is asked to show (Snap & Ask's camera prompt). */
+  const phone: { prompt: string | null } = { prompt: null }
   let subscriber: (state: FleetState) => void = () => {}
   const state: FleetState = {
     phase: 'ready',
@@ -120,6 +122,7 @@ function setup(sendDelay = 3) {
     get defaultMachine() { return machines[state.defaultMachineId ?? ''] },
     subscribe: (fn: (state: FleetState) => void) => { subscriber = fn; return () => {} },
     setOpenHandler: (fn: OpenHandler) => { openHandler = fn },
+    setPhonePrompt: (text: string | null) => { phone.prompt = text },
     updateSettings: (patch: Partial<FleetState['settings']>) => saveSettings(patch),
     setDefaultMachine: async (id: string) => { state.defaultMachineId = id },
   }) as unknown as Fleet
@@ -152,7 +155,7 @@ function setup(sendDelay = 3) {
     audio: () => send({ audioEvent: { audioPcm: speech() } } as EvenHubEvent),
   }
   return {
-    controller, peek, threads, sendVoice, launch, input, send, state, configs, chats, media, pushed, pages, machines,
+    controller, peek, threads, sendVoice, launch, input, send, state, configs, chats, media, pushed, pages, machines, phone,
     /** The fleet announces a change (a pairing added, replaced or removed). */
     emit: () => { subscriber(state); return vi.advanceTimersByTimeAsync(0) },
     /** Pairs the second machine too, so the compose screen offers a machine picker. */
@@ -1808,6 +1811,12 @@ describe('Snap & Ask: a phone photo plus a spoken question', () => {
     takePhoto.mockImplementation(() => Promise.resolve(result))
     await g.input.menu(MENU_SNAP)
   }
+  /** Snap & Ask with the photo back at once, then the tap that starts recording the question. */
+  async function snapAndTap(g: ReturnType<typeof setup>) {
+    await snap(g)
+    expect(g.peek.statusRow(false).text).toBe('📷 Photo ready · tap to record, double tap to cancel')
+    await g.input.tap()
+  }
 
   it('is offered in a thread and on the compose screen, not on the thread list', async () => {
     const g = setup()
@@ -1819,15 +1828,23 @@ describe('Snap & Ask: a phone photo plus a spoken question', () => {
     expect(menuNames(g)).toContain('Snap & Ask')
   })
 
-  it('takes the photo, records the question hands-free, and sends both to the thread after the grace period', async () => {
+  it('takes the photo, waits for a tap, records the question hands-free, and sends both after the grace period', async () => {
     const g = setup()
     await g.start()
     await g.openFromPhone('a')
     let release: (value: unknown) => void = () => {}
     await snap(g, new Promise(resolve => { release = resolve }))
-    expect(g.peek.statusRow(false).text).toBe('📷 take the photo on your phone · double tap: cancel')
+    expect(g.peek.statusRow(false).text).toMatch(/^📷 (Phone camera open: press the shutter, then confirm|Look at your phone · double tap: cancel)$/)
+    expect(g.phone.prompt).toBe(PHONE_PROMPT_CAMERA)
     release(photo)
     await vi.advanceTimersByTimeAsync(0)
+    // The mic does not open by itself: the photo waits for a tap.
+    expect(g.peek.statusRow(false).text).toBe('📷 Photo ready · tap to record, double tap to cancel')
+    expect(g.phone.prompt).toBe(PHONE_PROMPT_READY)
+    await g.input.audio()
+    expect(g.peek.statusRow(false).text).not.toMatch(/REC/)
+    await g.input.tap()
+    expect(g.phone.prompt).toBeNull()
     await g.input.audio()
     expect(g.peek.statusRow(false).text).toMatch(/^📷 ● REC .* tap: send/)
     await g.input.tap() // hands-free: tap sends
@@ -1845,7 +1862,7 @@ describe('Snap & Ask: a phone photo plus a spoken question', () => {
     const g = setup()
     await g.start()
     await g.openFromPhone('a')
-    await snap(g)
+    await snapAndTap(g)
     await g.input.audio()
     await g.input.tap()
     await g.input.tap() // stop the countdown
@@ -1865,7 +1882,7 @@ describe('Snap & Ask: a phone photo plus a spoken question', () => {
     const g = setup()
     await g.start()
     await g.openFromPhone('a')
-    await snap(g)
+    await snapAndTap(g)
     await g.input.audio()
     await g.input.tap()
     expect(menuNames(g)).toEqual(['Cancel photo + voice'])
@@ -1878,7 +1895,7 @@ describe('Snap & Ask: a phone photo plus a spoken question', () => {
     const g = setup()
     await g.start()
     await g.openFromPhone('a')
-    await snap(g)
+    await snapAndTap(g)
     await g.input.audio()
     await g.input.doubleTap() // pause
     await g.input.swipe() // discard
@@ -1906,7 +1923,9 @@ describe('Snap & Ask: a phone photo plus a spoken question', () => {
     await g.start()
     await g.openFromPhone('a')
     await snap(g, null)
-    expect(g.peek.notice).toBe('No photo returned.')
+    expect(g.peek.notice).toBe('Photo cancelled on phone. Nothing sent.')
+    expect(g.phone.prompt).toBeNull()
+    await g.input.tap()
     await g.input.audio()
     await vi.advanceTimersByTimeAsync(5000)
     expect(g.sendVoice).not.toHaveBeenCalled()
@@ -1945,20 +1964,183 @@ describe('Snap & Ask: a phone photo plus a spoken question', () => {
     expect(g.sendVoice).not.toHaveBeenCalled()
   })
 
-  it('a camera that never answers is given up on after the deadline, and the glasses are usable again', async () => {
+  it('waits two minutes for the shutter: a photo after 31 s is still taken', async () => {
+    const g = setup()
+    await g.start()
+    await g.openFromPhone('a')
+    let release: (value: unknown) => void = () => {}
+    await snap(g, new Promise(resolve => { release = resolve }))
+    expect(SNAP_CAPTURE_MS).toBe(120_000)
+    await vi.advanceTimersByTimeAsync(31_000)
+    expect(g.peek.notice).toBeFalsy()
+    expect(g.peek.statusRow(false).text).toMatch(/^📷 (Phone camera open|Look at your phone)/)
+    release(photo)
+    await vi.advanceTimersByTimeAsync(0)
+    await g.input.tap()
+    await g.input.audio()
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(g.sendVoice).toHaveBeenCalledTimes(1)
+    expect(g.sendVoice.mock.calls[0][3]).toBe(photo)
+  })
+
+  it('past the deadline the glasses are usable again, and a late photo is offered, not dropped', async () => {
     const g = setup()
     await g.start()
     await g.openFromPhone('a')
     let release: (value: unknown) => void = () => {}
     await snap(g, new Promise(resolve => { release = resolve }))
     await vi.advanceTimersByTimeAsync(SNAP_CAPTURE_MS)
-    expect(g.peek.notice).toBe('Camera took too long. Snap & Ask cancelled.')
-    release(photo) // too late: ignored
+    expect(g.peek.notice).toBe('Still no photo. A late one will be offered.')
+    expect(g.phone.prompt).toBeNull()
+    release(photo)
     await vi.advanceTimersByTimeAsync(0)
+    expect(g.peek.statusRow(false).text).toBe('📷 Photo arrived late · tap to use, double tap to drop')
+    await g.input.tap()
+    await g.input.audio()
+    expect(g.peek.statusRow(false).text).toMatch(/^📷 ● REC/)
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(g.sendVoice).toHaveBeenCalledTimes(1)
+    expect(g.sendVoice.mock.calls[0][3]).toBe(photo)
+  })
+
+  it('a late photo can be dropped with a double tap, and nothing is sent', async () => {
+    const g = setup()
+    await g.start()
+    await g.openFromPhone('a')
+    let release: (value: unknown) => void = () => {}
+    await snap(g, new Promise(resolve => { release = resolve }))
+    await vi.advanceTimersByTimeAsync(SNAP_CAPTURE_MS)
+    release(photo)
+    await vi.advanceTimersByTimeAsync(0)
+    await g.input.doubleTap()
+    expect(g.peek.notice).toBe('Photo dropped. Nothing sent.')
+    expect(g.peek.screen).toBe('thread')
     await g.record()
     await vi.advanceTimersByTimeAsync(3000)
     expect(g.sendVoice).toHaveBeenCalledTimes(1)
     expect(g.sendVoice.mock.calls[0][3]).toBeUndefined()
+  })
+
+  it('the glasses menu does nothing while the camera is open or a photo waits for its tap', async () => {
+    const g = setup()
+    await g.start()
+    await g.openFromPhone('a')
+    let release: (value: unknown) => void = () => {}
+    await snap(g, new Promise(resolve => { release = resolve }))
+    const MENU_QUICK = 40
+    const MENU_PAGE = 20
+    await g.input.menu(MENU_QUICK)
+    expect(g.peek.notice ?? '').not.toMatch(/sent/)
+    expect(g.phone.prompt).toBe(PHONE_PROMPT_CAMERA)
+    release(photo)
+    await vi.advanceTimersByTimeAsync(0)
+    const before = g.peek.notice
+    await g.input.menu(MENU_QUICK)
+    await g.input.menu(MENU_PAGE)
+    expect(g.peek.notice).toBe(before)
+    expect(g.peek.screen).toBe('thread')
+    expect(g.peek.statusRow(false).text).toBe('📷 Photo ready · tap to record, double tap to cancel')
+    expect(g.phone.prompt).toBe(PHONE_PROMPT_READY)
+  })
+
+  it('a late photo is still checked against where it was taken: another thread discards it', async () => {
+    const g = setup()
+    await g.start()
+    await g.openFromPhone('a')
+    let release: (value: unknown) => void = () => {}
+    await snap(g, new Promise(resolve => { release = resolve }))
+    await vi.advanceTimersByTimeAsync(SNAP_CAPTURE_MS)
+    await g.openFromPhone('b')
+    release(photo)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(g.peek.notice).toBe('Photo discarded: you left that screen.')
+    expect(g.peek.statusRow(false).text).not.toMatch(/late/)
+  })
+
+  it('a late photo never joins a voice message already being recorded', async () => {
+    const g = setup()
+    await g.start()
+    await g.openFromPhone('a')
+    let release: (value: unknown) => void = () => {}
+    await snap(g, new Promise(resolve => { release = resolve }))
+    await vi.advanceTimersByTimeAsync(SNAP_CAPTURE_MS)
+    await g.input.longPress()
+    await g.input.audio()
+    release(photo)
+    await vi.advanceTimersByTimeAsync(0)
+    await g.input.release()
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(g.sendVoice).toHaveBeenCalledTimes(1)
+    expect(g.sendVoice.mock.calls[0][3]).toBeUndefined()
+  })
+
+  it('while the camera is open, foreground changes are ignored and nothing else records', async () => {
+    const g = setup()
+    await g.start()
+    await g.openFromPhone('a')
+    let release: (value: unknown) => void = () => {}
+    await snap(g, new Promise(resolve => { release = resolve }))
+    await g.input.foregroundExit() // the phone's camera app takes the foreground
+    await g.input.longPress()
+    await g.input.audio()
+    await g.input.release()
+    await g.input.menu(MENU_SNAP) // Snap & Ask again: ignored
+    await g.input.foregroundEnter()
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(g.sendVoice).not.toHaveBeenCalled()
+    expect(g.peek.hold).toBeNull()
+    expect(g.peek.statusRow(false).text).toMatch(/^📷 (Phone camera open|Look at your phone)/)
+    release(photo)
+    await vi.advanceTimersByTimeAsync(0)
+    // The photo waits for a tap; a hold does not record a voice-only message meanwhile.
+    await g.input.longPress()
+    await g.input.audio()
+    await g.input.release()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(g.sendVoice).not.toHaveBeenCalled()
+    expect(g.peek.statusRow(false).text).toBe('📷 Photo ready · tap to record, double tap to cancel')
+  })
+
+  it('the tap on a ready photo rechecks its destination', async () => {
+    const g = setup()
+    g.pairSecond()
+    await g.start()
+    await g.peek.openCompose('thread')
+    await snap(g)
+    g.state.defaultMachineId = 'm2'
+    await g.input.tap()
+    expect(g.peek.notice).toBe('Photo discarded: its machine changed.')
+    await g.input.audio()
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(g.launch).not.toHaveBeenCalled()
+  })
+
+  it('unpairing the machine drops a photo waiting for its tap', async () => {
+    const g = setup()
+    await g.start()
+    await g.openFromPhone('a')
+    await snap(g)
+    delete (g.machines as Record<string, unknown>).m1
+    await g.emit()
+    expect(g.peek.notice).toBe('Photo discarded: its machine was removed.')
+    expect(g.phone.prompt).toBeNull()
+  })
+
+  it('the camera status fits the glasses and alternates with the cancel hint', async () => {
+    const g = setup()
+    await g.start()
+    await g.openFromPhone('a')
+    await snap(g, new Promise(() => {}))
+    const seen = new Set<string>()
+    for (let i = 0; i < 6; i++) { seen.add(g.peek.statusRow(false).text); await vi.advanceTimersByTimeAsync(1000) }
+    expect([...seen].sort()).toEqual(['📷 Look at your phone · double tap: cancel', '📷 Phone camera open: press the shutter, then confirm'])
+    for (const text of [...seen, '📷 Photo ready · tap to record, double tap to cancel', '📷 Photo arrived late · tap to use, double tap to drop']) {
+      expect(textWidth(text)).toBeLessThanOrEqual(SCREEN_W - SAFETY_PX)
+    }
   })
 
   it('the app exiting abandons the open camera, so a late photo is ignored and nothing stays locked', async () => {
@@ -2017,7 +2199,7 @@ describe('Snap & Ask: a phone photo plus a spoken question', () => {
     const g = setup()
     await g.start()
     await g.openFromPhone('a')
-    await snap(g)
+    await snapAndTap(g)
     await g.input.audio()
     g.sendVoice.mockImplementationOnce(async (...args: unknown[]) => {
       const stillValid = args[4] as (() => boolean) | undefined
@@ -2050,7 +2232,7 @@ describe('Snap & Ask: a phone photo plus a spoken question', () => {
     const g = setup()
     await g.start()
     await g.openFromPhone('a')
-    await snap(g)
+    await snapAndTap(g)
     await g.input.audio()
     delete (g.machines as Record<string, unknown>).m1
     await g.emit()
@@ -2084,7 +2266,7 @@ describe('Snap & Ask: a phone photo plus a spoken question', () => {
     const g = setup()
     await g.start()
     await g.peek.openCompose('thread')
-    await snap(g)
+    await snapAndTap(g)
     await g.input.audio()
     repair(g, 'm1')
     await g.input.tap()
@@ -2097,7 +2279,7 @@ describe('Snap & Ask: a phone photo plus a spoken question', () => {
     const g = setup()
     await g.start()
     await g.openFromPhone('a')
-    await snap(g)
+    await snapAndTap(g)
     await g.input.audio()
     await g.input.tap()
     repair(g, 'm1')
@@ -2110,7 +2292,7 @@ describe('Snap & Ask: a phone photo plus a spoken question', () => {
     const g = setup()
     await g.start()
     await g.openFromPhone('a')
-    await snap(g)
+    await snapAndTap(g)
     await g.input.audio()
     await g.input.tap()
     delete (g.machines as Record<string, unknown>).m1
@@ -2135,7 +2317,7 @@ describe('Snap & Ask: a phone photo plus a spoken question', () => {
     const g = setup()
     await g.start()
     await g.peek.openCompose('thread')
-    await snap(g)
+    await snapAndTap(g)
     await g.input.audio()
     await g.input.tap()
     await vi.advanceTimersByTimeAsync(3000)

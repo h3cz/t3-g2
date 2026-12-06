@@ -135,8 +135,17 @@ const keyOf = (t: { machineId: string; id: string }) => `${t.machineId}:${t.id}`
  * alone cannot tell the photo's destination from a different session on the same or another server.
  */
 interface SnapDestination { screen: string; machineId: string; pairing: string }
-/** How long the phone's camera may stay open for Snap & Ask before the glasses give up on it. */
-export const SNAP_CAPTURE_MS = 30_000
+/**
+ * How long the glasses stay locked on Snap & Ask while the phone's camera is open. The Even app's camera
+ * only answers once the user has pressed the shutter and confirmed on the phone (there is no camera on the
+ * glasses and no automatic capture), so this is generous. A photo that still arrives later is offered, not
+ * dropped.
+ */
+export const SNAP_CAPTURE_MS = 120_000
+/** Shown on the phone page while Snap & Ask waits on its camera. */
+export const PHONE_PROMPT_CAMERA = 'Snap & Ask: take the photo on this phone. Press the shutter, then confirm the photo.'
+/** Shown on the phone page once the photo is back and waits for a tap on the glasses. */
+export const PHONE_PROMPT_READY = 'Photo ready. Tap the glasses to record your question, or double tap to drop it.'
 const pairingOf = (machine: Machine) => `${machine.session.origin}\n${machine.session.accessToken}`
 
 /**
@@ -283,8 +292,12 @@ export class GlassesController {
   private snapping = false
   /** Bumped when a Snap & Ask is abandoned (double tap, deadline, exit, unpair), so a photo arriving later is ignored. */
   private snapRun = 0
-  /** Where the photo the camera is taking now is for. */
+  /** Where the photo the camera is taking now is for (also after the deadline, while a late photo may still come). */
   private snapDest: SnapDestination | null = null
+  /** The deadline passed with the phone's camera still open: a photo arriving now is offered as late. */
+  private snapLate = false
+  /** A photo back from the phone, waiting for a tap to record the question (or a double tap to drop it). */
+  private snapReady: { attachment: Attachment; dest: SnapDestination; late: boolean } | null = null
   /** When the last voice send was cancelled, so the menu's Cancel arriving after the hold stays quiet. */
   private cancelledAt = 0
   private notice = ''
@@ -1178,7 +1191,13 @@ export class GlassesController {
       return { text: `${snap}● REC ${clock(this.recorder.elapsedMs)}   ${this.levels.join('')}   ${this.latched ? 'tap: send · double tap: pause' : 'release to send'}`, brightness: BRIGHT }
     }
     if (this.recorder.busy) return { text: this.photo ? `${SNAP_MARK} photo taken · opening mic…` : '● opening mic…', brightness: BRIGHT }
-    if (this.snapping) return { text: `${SNAP_MARK} take the photo on your phone · double tap: cancel`, brightness: BRIGHT }
+    // Two lines in turn: the full instruction does not fit the glasses with the cancel hint beside it.
+    if (this.snapping) {
+      return { text: Math.floor(this.tick / 3) % 2 ? `${SNAP_MARK} Look at your phone · double tap: cancel` : `${SNAP_MARK} Phone camera open: press the shutter, then confirm`, brightness: BRIGHT }
+    }
+    if (this.snapReady) {
+      return { text: this.snapReady.late ? `${SNAP_MARK} Photo arrived late · tap to use, double tap to drop` : `${SNAP_MARK} Photo ready · tap to record, double tap to cancel`, brightness: BRIGHT }
+    }
     if (this.hold) {
       // Waiting: the tap of tap-then-hold is already spent, so a plain hold cancels.
       const what = this.photo ? `${SNAP_MARK} photo + voice` : '●'
@@ -2331,7 +2350,7 @@ export class GlassesController {
 
   /** A message recorded here is recording, held, queued or sending: its destination must not change under it. */
   private composeLocked() {
-    return this.recorder.busy || this.sending || !!this.hold || !!this.queued || this.snapping
+    return this.recorder.busy || this.sending || !!this.hold || !!this.queued || this.snapping || !!this.snapReady
   }
 
   /** Switch the machine a new thread starts on, in the same order as the phone's Machines list. */
@@ -2385,7 +2404,7 @@ export class GlassesController {
     ].map(line => fitWidth(line, FULL_W - 8)).join('\n')
     return this.draw('compose', [
       { slot: 'head', x: 0, y: rowY(0), w: FULL_W, h: rowsH(1), text: this.composeKind === 'page' ? '+ New page' : '+ New thread', brightness: BRIGHT },
-      { slot: 'status', x: 0, y: rowY(1), w: FULL_W, h: rowsH(1), text: this.recorder.busy || this.sending || this.hold || this.snapping || this.notice ? status.text : multi ? 'swipe to change · tap: machine/project' : 'swipe to change project · double tap back', brightness: this.recorder.busy || this.sending || this.hold || this.snapping || this.notice ? status.brightness : DIM },
+      { slot: 'status', x: 0, y: rowY(1), w: FULL_W, h: rowsH(1), text: this.recorder.busy || this.sending || this.hold || this.snapping || this.snapReady || this.notice ? status.text : multi ? 'swipe to change · tap: machine/project' : 'swipe to change project · double tap back', brightness: this.recorder.busy || this.sending || this.hold || this.snapping || this.snapReady || this.notice ? status.brightness : DIM },
       { slot: 'body', x: 0, y: rowY(3), w: FULL_W, h: rowsH(7), text: body, brightness: MID },
     ], this.voiceMenu())
   }
@@ -2525,57 +2544,99 @@ export class GlassesController {
 
   /**
    * Snap & Ask: a photo from the phone's camera, then a spoken question about it, sent together to this
-   * thread (or as a new thread from the compose screen). The question records hands-free, because the
-   * menu that started it is not a held touchpad: tap sends, and the usual grace period and cancel apply.
+   * thread (or as a new thread from the compose screen). The glasses have no camera: the Even app opens the
+   * phone's, and answers only after the shutter is pressed and the photo confirmed there. While it is open
+   * the glasses are locked (a double tap cancels), so nothing else records and no stray voice-only message
+   * goes out. The photo then waits for a tap, which starts the question hands-free: tap sends, and the
+   * usual grace period and cancel apply.
    * The destination, pairing included, is fixed before the camera opens; if any of it changes before the
    * upload, the photo is discarded rather than sent somewhere else.
    */
   private async snapAndAsk() {
     const dest = this.snapDestination()
-    if (!dest || this.snapping || this.hold || this.recorder.busy || this.sending || this.queued) return
+    if (!dest || this.snapping || this.snapReady || this.hold || this.recorder.busy || this.sending || this.queued) return
     this.snapping = true
     this.snapDest = dest
+    this.snapLate = false
     const run = ++this.snapRun
+    let opened = false
     this.clearNotice()
-    // The host may never answer; the glasses must not stay locked on the camera. Armed before the "opening
-    // camera" screen renders, so a render that hangs is covered too.
+    this.fleet.setPhonePrompt(PHONE_PROMPT_CAMERA)
+    // The glasses must not stay locked on the camera for ever. Armed before the "camera open" screen renders,
+    // so a render that hangs is covered too: then the camera is never opened. Once it is open, the glasses
+    // are released but a photo that still comes back is offered.
     const deadline = setTimeout(() => {
       if (run !== this.snapRun) return
-      this.abandonSnap()
-      void this.showNotice('Camera took too long. Snap & Ask cancelled.', 3500)
+      if (!opened) {
+        this.abandonSnap()
+        void this.showNotice('Camera took too long. Snap & Ask cancelled.', 3500)
+        return
+      }
+      this.snapping = false
+      this.snapLate = true
+      this.fleet.setPhonePrompt(null)
+      void this.showNotice('Still no photo. A late one will be offered.', 4000)
     }, SNAP_CAPTURE_MS)
     await this.refresh()
     // Cancelled (double tap, unpair, exit, deadline) while the screen rendered: never open the camera.
     if (run !== this.snapRun) return clearTimeout(deadline)
+    opened = true
     let attachment: Attachment | null
     try {
       attachment = await takePhoto(this.bridge)
     } catch (error) {
       clearTimeout(deadline)
       if (run !== this.snapRun) return
-      this.snapping = false
-      this.snapDest = null
+      this.endSnap()
       return this.showNotice(error instanceof CameraUnavailableError ? 'Camera unavailable on this phone.' : error, 5000)
     }
     clearTimeout(deadline)
     if (run !== this.snapRun) return // abandoned meanwhile
-    this.snapping = false
-    this.snapDest = null
-    if (!attachment) return this.showNotice('No photo returned.', 2500)
+    const late = this.snapLate
+    this.endSnap()
+    if (!attachment) return this.showNotice('Photo cancelled on phone. Nothing sent.', 3000)
+    // A late photo never interrupts a message already on its way.
+    if (this.hold || this.recorder.busy || this.sending || this.queued) return this.showNotice('Late photo dropped: a message was in progress.', 3500)
     // The phone's camera took a while: the glasses may have moved on, or the phone changed or re-paired the
     // machine. The photo is only for where it was taken.
     if (this.snapOrigin() !== dest.screen) return this.showNotice('Photo discarded: you left that screen.', 3500)
     if (!this.destinationHolds(dest)) return this.showNotice('Photo discarded: its machine changed.', 3500)
-    this.photo = { attachment, dest }
-    await this.startHandsFree()
-    if (!this.recorder.busy) this.photo = null // the mic did not open; startRecording said why
+    this.snapReady = { attachment, dest, late }
+    this.clearNotice()
+    this.fleet.setPhonePrompt(PHONE_PROMPT_READY)
+    await this.refresh()
+  }
+
+  /** The photo is back (or the camera failed): the glasses are no longer waiting on the phone. */
+  private endSnap() {
+    this.snapping = false
+    this.snapDest = null
+    this.snapLate = false
+    this.fleet.setPhonePrompt(null)
   }
 
   /** Gives up on the photo the camera is taking: whatever it returns later is ignored. */
   private abandonSnap() {
     this.snapRun++
-    this.snapping = false
-    this.snapDest = null
+    this.endSnap()
+  }
+
+  /** A tap on a returned photo: record the question about it, if it still goes where it was taken for. */
+  private async useSnapPhoto() {
+    const ready = this.snapReady
+    if (!ready) return
+    this.dropSnapPhoto()
+    if (this.snapOrigin() !== ready.dest.screen) return this.showNotice('Photo discarded: you left that screen.', 3500)
+    if (!this.destinationHolds(ready.dest)) return this.showNotice('Photo discarded: its machine changed.', 3500)
+    this.photo = { attachment: ready.attachment, dest: ready.dest }
+    await this.startHandsFree()
+    if (!this.recorder.busy) this.photo = null // the mic did not open; startRecording said why
+  }
+
+  /** Forgets a returned photo that was not used. */
+  private dropSnapPhoto() {
+    this.snapReady = null
+    this.fleet.setPhonePrompt(null)
   }
 
   /**
@@ -2583,9 +2644,13 @@ export class GlassesController {
    * whose machine was removed (or, for a photo, paired again) is dropped rather than left pending.
    */
   private dropOrphanedSends() {
-    if (this.snapping && this.snapDest && !this.pairingHolds(this.snapDest)) {
+    if (this.snapDest && !this.pairingHolds(this.snapDest)) {
       this.abandonSnap()
       void this.showNotice('Snap & Ask cancelled: its machine was removed.', 3500)
+    }
+    if (this.snapReady && !this.pairingHolds(this.snapReady.dest)) {
+      this.dropSnapPhoto()
+      void this.showNotice('Photo discarded: its machine was removed.', 3500)
     }
     const queued = this.queued
     const queuedMachine = !queued ? undefined : queued.kind === 'page' ? queued.page.machineId : queued.machineId
@@ -2603,7 +2668,7 @@ export class GlassesController {
   }
 
   private async startRecording() {
-    if (this.hold || this.snapping) return
+    if (this.hold || this.snapping || this.snapReady) return
     if (this.screen === 'answer' && this.answer?.request.kind !== 'question') return
     const onPage = this.screen === 'list' && this.page !== null && isThreadPage(this.page)
     // On a picture only to ask about it (Ask about it / Ask council in its menu).
@@ -2864,7 +2929,8 @@ export class GlassesController {
     // The app is closing: nothing pending may go out later, and nothing may stay locked.
     if (any(T.SYSTEM_EXIT_EVENT) || any(T.ABNORMAL_EXIT_EVENT)) {
       this.hold?.cancel()
-      if (this.snapping) this.abandonSnap()
+      if (this.snapDest) this.abandonSnap()
+      this.dropSnapPhoto()
       this.stopAsk()
       this.stopGenerate()
       void this.cancelRecording()
@@ -2872,6 +2938,9 @@ export class GlassesController {
     }
     // The glasses' own menu (tap, then long press).
     if (event.menuItemClickEvent) {
+      // The camera is open or a photo waits for its tap: the glasses are locked to it. A quick reply, a page
+      // switch or anything else from the menu would go out (or move away) under it; a double tap cancels instead.
+      if (this.snapping || this.snapReady) return
       const item = event.menuItemClickEvent.itemID ?? -1
       if (item === MENU_CANCEL_SEND) {
         if (this.hold) this.hold.cancel()
@@ -2941,6 +3010,18 @@ export class GlassesController {
       else if (any(T.CLICK_EVENT)) holdInput(this.hold, 'tap')
       return
     }
+    // The phone's camera is open: opening it takes the Even app to the background and back, so foreground
+    // events mean nothing here. Only a double tap counts: it gives up on the camera.
+    if (this.snapping) {
+      if (any(T.DOUBLE_CLICK_EVENT)) { this.abandonSnap(); void this.showNotice('Snap & Ask cancelled.', 2500) }
+      return
+    }
+    // A photo is back: tap records the question about it, double tap drops it. Nothing else records meanwhile.
+    if (this.snapReady) {
+      if (any(T.DOUBLE_CLICK_EVENT)) { this.dropSnapPhoto(); void this.showNotice('Photo dropped. Nothing sent.', 2500) }
+      else if (any(T.CLICK_EVENT)) void this.useSnapPhoto()
+      return
+    }
     // Something else took the screen (a notification, the Even menu): pause, don't lose the recording.
     if (any(T.FOREGROUND_EXIT_EVENT)) {
       // The Even menu can open with no hold reported: the tap just before it did not mean to change the
@@ -2958,11 +3039,6 @@ export class GlassesController {
       return
     }
 
-    // The phone's camera is open: a double tap gives up on it (the host may never answer).
-    if (this.snapping) {
-      if (any(T.DOUBLE_CLICK_EVENT)) { this.abandonSnap(); void this.showNotice('Snap & Ask cancelled.', 2500) }
-      return
-    }
     if (any(T.DOUBLE_CLICK_EVENT)) {
       // Double taps while talking are usually dismissing notifications. Pause on the first; while
       // paused, ignore them so the recording survives a stack of notifications.
