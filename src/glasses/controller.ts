@@ -112,6 +112,14 @@ const BRIGHT = 4
 const keyOf = (t: { machineId: string; id: string }) => `${t.machineId}:${t.id}`
 
 /**
+ * Where a Snap & Ask photo may go, fixed before the camera opens: the screen it was taken on, the machine,
+ * and that machine's pairing (origin and session). A replacement pairing keeps the machine id, so the id
+ * alone cannot tell the photo's destination from a different session on the same or another server.
+ */
+interface SnapDestination { screen: string; machineId: string; pairing: string }
+const pairingOf = (machine: Machine) => `${machine.session.origin}\n${machine.session.accessToken}`
+
+/**
  * Where a voice message goes. Fixed when the recording stops, before the grace period, so opening another
  * thread (from the phone, say) while the message waits cannot send it somewhere else.
  */
@@ -162,11 +170,11 @@ export class GlassesController {
   /** Where the voice message in the grace period or being sent goes; the compose screen shows its settings. */
   private queued: VoiceTarget | null = null
   /**
-   * Snap & Ask: the photo taken on the phone, waiting for the voice question recorded after it. `origin`
-   * is the thread or compose screen it was taken on; the pair only goes there, and is dropped with the
+   * Snap & Ask: the photo taken on the phone, waiting for the voice question recorded after it. `dest`
+   * is where it was taken (screen, machine and pairing); the pair only goes there, and is dropped with the
    * recording (cancel, discard, silence) or once the send settles.
    */
-  private photo: { attachment: Attachment; origin: string } | null = null
+  private photo: { attachment: Attachment; dest: SnapDestination } | null = null
   /** The phone's camera is open for Snap & Ask. */
   private snapping = false
   /** Bumped when a Snap & Ask is abandoned (double tap), so a photo arriving later is ignored. */
@@ -1578,14 +1586,35 @@ export class GlassesController {
     return null
   }
 
+  /** The full destination of a Snap & Ask started now, or null if there is nowhere to send it. */
+  private snapDestination(): SnapDestination | null {
+    const screen = this.snapOrigin()
+    const machine = this.screen === 'compose' ? this.fleet.defaultMachine : this.current && this.machineOf(this.current)
+    return screen && machine ? { screen, machineId: machine.id, pairing: pairingOf(machine) } : null
+  }
+
+  /** Whether the machine the photo was taken for is still paired the same way (not removed, not re-paired). */
+  private pairingHolds(dest: SnapDestination): boolean {
+    const machine = this.fleet.machine(dest.machineId)
+    return !!machine && pairingOf(machine) === dest.pairing
+  }
+
+  /** Whether a Snap & Ask started now would go exactly where `dest` says. */
+  private destinationHolds(dest: SnapDestination): boolean {
+    const now = this.snapDestination()
+    return !!now && now.screen === dest.screen && now.machineId === dest.machineId && now.pairing === dest.pairing
+  }
+
   /**
    * Snap & Ask: a photo from the phone's camera, then a spoken question about it, sent together to this
    * thread (or as a new thread from the compose screen). The question records hands-free, because the
    * menu that started it is not a held touchpad: tap sends, and the usual grace period and cancel apply.
+   * The destination, pairing included, is fixed before the camera opens; if any of it changes before the
+   * upload, the photo is discarded rather than sent somewhere else.
    */
   private async snapAndAsk() {
-    const origin = this.snapOrigin()
-    if (!origin || this.snapping || this.hold || this.recorder.busy || this.sending || this.queued) return
+    const dest = this.snapDestination()
+    if (!dest || this.snapping || this.hold || this.recorder.busy || this.sending || this.queued) return
     this.snapping = true
     const run = ++this.snapRun
     this.clearNotice()
@@ -1601,9 +1630,11 @@ export class GlassesController {
     if (run !== this.snapRun) return // abandoned on the glasses meanwhile
     this.snapping = false
     if (!attachment) return this.showNotice('No photo taken.', 2500)
-    // The phone's camera took a while: the glasses may have moved on, and the photo is only for where it was taken.
-    if (this.snapOrigin() !== origin) return this.showNotice('Photo discarded: you left that screen.', 3500)
-    this.photo = { attachment, origin }
+    // The phone's camera took a while: the glasses may have moved on, or the phone changed or re-paired the
+    // machine. The photo is only for where it was taken.
+    if (this.snapOrigin() !== dest.screen) return this.showNotice('Photo discarded: you left that screen.', 3500)
+    if (!this.destinationHolds(dest)) return this.showNotice('Photo discarded: its machine changed.', 3500)
+    this.photo = { attachment, dest }
     await this.startHandsFree()
     if (!this.recorder.busy) this.photo = null // the mic did not open; startRecording said why
   }
@@ -1647,9 +1678,13 @@ export class GlassesController {
     const problem = audioProblem(recording.pcm)
     if (problem) { this.photo = null; return this.showNotice(AUDIO_PROBLEM_TEXT[problem]) }
     const ms = durationMs(recording.pcm)
-    if (photo && this.snapOrigin() !== photo.origin) {
+    if (photo && this.snapOrigin() !== photo.dest.screen) {
       this.photo = null
       return this.showNotice('Photo and question discarded: you left that screen.', 4000)
+    }
+    if (photo && !this.destinationHolds(photo.dest)) {
+      this.photo = null
+      return this.showNotice('Photo and question discarded: its machine changed.', 4000)
     }
 
     const wav = pcm16ToWav(recording.pcm)
@@ -1665,7 +1700,7 @@ export class GlassesController {
     if (!target) return this.showNotice('This thread is no longer available.')
     this.queued = target
     try {
-      await this.deliver(target, wav, ms, photo?.attachment)
+      await this.deliver(target, wav, ms, photo ?? undefined)
     } finally {
       if (this.queued === target) this.queued = null
       if (this.photo === photo) this.photo = null
@@ -1673,7 +1708,8 @@ export class GlassesController {
   }
 
   /** The grace period, then the send. */
-  private async deliver(target: VoiceTarget, wav: Uint8Array, ms: number, photo?: Attachment) {
+  private async deliver(target: VoiceTarget, wav: Uint8Array, ms: number, snap?: { attachment: Attachment; dest: SnapDestination }) {
+    const photo = snap?.attachment
     // A grace period to change your mind (set on the phone; 0 sends at once). A swipe sends now; tap, then
     // hold cancels (as does Cancel voice send in the menu that gesture opens). A tap with nothing after it
     // discards the message once the wait limit passes, so a stray tap cannot leave it queued for ever.
@@ -1693,6 +1729,13 @@ export class GlassesController {
 
     this.sending = true
     await this.refresh()
+    // Last check before anything is uploaded: the photo goes to the pairing it was taken for, or nowhere.
+    // (The target was fixed from the same destination when the recording stopped.)
+    if (snap && (!this.pairingHolds(snap.dest) || (target.kind !== 'page' && target.machineId !== snap.dest.machineId))) {
+      this.sending = false
+      this.photo = null
+      return this.showNotice('Photo and question discarded: its machine was removed or paired again.', 4000)
+    }
     try {
       if (target.kind === 'new') await this.sendNewThread(target, wav, photo)
       else if (target.kind === 'page') await this.sendToPage(target.page, wav)

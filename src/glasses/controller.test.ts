@@ -1087,6 +1087,66 @@ describe('Snap & Ask: a phone photo plus a spoken question', () => {
     expect(g.sendVoice).not.toHaveBeenCalled()
   })
 
+  /** The phone pairs the machine again: same machine id, a new session. */
+  const repair = (g: ReturnType<typeof setup>, id: string) => {
+    (g.machines[id] as { session: unknown }).session = { origin: `https://${id}.example`, accessToken: `token-${id}-again`, expiresAt: Number.MAX_SAFE_INTEGER, scope: '' }
+  }
+
+  it('a photo from the compose screen is discarded if the phone changes the default machine while the camera is open', async () => {
+    const g = setup()
+    g.pairSecond()
+    await g.start()
+    await g.peek.openCompose('thread')
+    let release: (value: unknown) => void = () => {}
+    await snap(g, new Promise(resolve => { release = resolve }))
+    g.state.defaultMachineId = 'm2'
+    release(photo)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(g.peek.notice).toBe('Photo discarded: its machine changed.')
+    await g.input.audio()
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(g.launch).not.toHaveBeenCalled()
+  })
+
+  it('a photo is discarded if its machine is paired again while the question is recorded', async () => {
+    const g = setup()
+    await g.start()
+    await g.peek.openCompose('thread')
+    await snap(g)
+    await g.input.audio()
+    repair(g, 'm1')
+    await g.input.tap()
+    expect(g.peek.notice).toBe('Photo and question discarded: its machine changed.')
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(g.launch).not.toHaveBeenCalled()
+  })
+
+  it('a reply with a photo is not uploaded to a replacement pairing made during the grace period', async () => {
+    const g = setup()
+    await g.start()
+    await g.openFromPhone('a')
+    await snap(g)
+    await g.input.audio()
+    await g.input.tap()
+    repair(g, 'm1')
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(g.sendVoice).not.toHaveBeenCalled()
+    expect(g.peek.notice).toBe('Photo and question discarded: its machine was removed or paired again.')
+  })
+
+  it('a reply with a photo is not sent once its machine is unpaired', async () => {
+    const g = setup()
+    await g.start()
+    await g.openFromPhone('a')
+    await snap(g)
+    await g.input.audio()
+    await g.input.tap()
+    delete (g.machines as Record<string, unknown>).m1
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(g.sendVoice).not.toHaveBeenCalled()
+  })
+
   it('from the compose screen, the new thread launches with the photo and the voice', async () => {
     const g = setup()
     await g.start()
