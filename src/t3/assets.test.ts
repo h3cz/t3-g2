@@ -3,8 +3,9 @@ import type { Net } from '../net'
 import type { Session } from './session'
 
 const rpc = vi.fn()
-vi.mock('./rpc', () => ({ rpc: (...args: unknown[]) => rpc(...args) }))
-const { assetResource, fetchMedia, MEDIA_ERRORS, signedAssetUrl } = await import('./assets')
+vi.mock('./rpc', async original => ({ ...(await original<typeof import('./rpc')>()), rpc: (...args: unknown[]) => rpc(...args) }))
+const { assetResource, fetchMedia, MEDIA_ERRORS, signedAssetUrl, signingError } = await import('./assets')
+const { RpcError } = await import('./rpc')
 
 const session: Session = { origin: 'https://mac.tail.ts.net', accessToken: 'secret', expiresAt: Number.MAX_SAFE_INTEGER, scope: '' }
 const attachment = { type: 'attachment' as const, id: 'att-1', mimeType: 'image/png', name: 'chart.png', sizeBytes: 10 }
@@ -159,6 +160,40 @@ describe('asking T3 for a picture', () => {
     expect((error as Error).message).toBe(MEDIA_ERRORS.sign)
     rpc.mockRejectedValueOnce(new AuthError())
     await expect(fetchMedia(net, session, 't1', attachment)).rejects.toBeInstanceOf(AuthError)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('signs Windows and POSIX paths exactly as written: absolute ones as media files, relative ones as workspace files', () => {
+    const win = 'C:\\Users\\jrlop\\.t3\\scratch\\2026-11-13-can-you-check-my-network-6c710709\\homelab-diagram.png'
+    expect(assetResource('t1', { type: 'path', path: win })).toEqual({ _tag: 'media-file', threadId: 't1', path: win })
+    expect(assetResource('t1', { type: 'path', path: 'C:/Users/jrlop/Pictures/a.png' })).toEqual({ _tag: 'media-file', threadId: 't1', path: 'C:/Users/jrlop/Pictures/a.png' })
+    expect(assetResource('t1', { type: 'path', path: 'c:\\a.png' })).toMatchObject({ _tag: 'media-file' })
+    expect(assetResource('t1', { type: 'path', path: '/home/me/.t3/scratch/x/a.png' })).toEqual({ _tag: 'media-file', threadId: 't1', path: '/home/me/.t3/scratch/x/a.png' })
+    expect(assetResource('t1', { type: 'path', path: 'out\\a.png' })).toEqual({ _tag: 'workspace-file', threadId: 't1', path: 'out\\a.png' })
+    expect(assetResource('t1', { type: 'path', path: '\\\\server\\share\\a.png' })).toBeNull()
+  })
+
+  it('tells a pairing without filesystem:read, a missing file, a refused type and an old server apart', () => {
+    // The exact failures a T3 0.1.13 server sends for assets.createUrl.
+    expect(signingError(new RpcError('The authenticated token is missing required scope: filesystem:read.', 'EnvironmentAuthorizationError'))).toBe(MEDIA_ERRORS.needsFiles)
+    expect(signingError(new RpcError('Request failed', 'AssetWorkspaceAssetNotFoundError'))).toBe(MEDIA_ERRORS.notFound)
+    expect(signingError(new RpcError('Request failed', 'AssetWorkspacePathValidationError'))).toBe(MEDIA_ERRORS.notFound)
+    expect(signingError(new RpcError('Request failed', 'AssetAttachmentNotFoundError'))).toBe(MEDIA_ERRORS.notFound)
+    expect(signingError(new RpcError('Request failed', 'AssetPreviewTypeValidationError'))).toBe(MEDIA_ERRORS.fileType)
+    expect(signingError(new RpcError('Expected { readonly "_tag": "workspace-file", ... } | ...', 'Die'))).toBe(MEDIA_ERRORS.serverTooOld)
+    expect(signingError(new RpcError('boom', 'Die'))).toBe(MEDIA_ERRORS.sign)
+    expect(signingError(new RpcError('x', 'AssetSigningKeyLoadError'))).toBe(MEDIA_ERRORS.sign)
+    expect(signingError(new Error('T3 accepted the request but did not answer in time.'))).toBe(MEDIA_ERRORS.sign)
+  })
+
+  it('a pairing without filesystem:read shows the scope fix, never the server wording', async () => {
+    const { net, fetch } = netWith(() => new Response('x'))
+    rpc.mockRejectedValueOnce(new RpcError('The authenticated token is missing required scope: filesystem:read.', 'EnvironmentAuthorizationError'))
+    const error = await fetchMedia(net, session, 't1', { type: 'path', path: 'C:\\Users\\jrlop\\Pictures\\homelab\\homelab-diagram.png' }).catch((e: Error) => e)
+    expect((error as Error).message).toBe(MEDIA_ERRORS.needsFiles)
+    expect(rpc).toHaveBeenCalledWith(net, session, 'assets.createUrl', { resource: { _tag: 'media-file', threadId: 't1', path: 'C:\\Users\\jrlop\\Pictures\\homelab\\homelab-diagram.png' } })
+    rpc.mockRejectedValueOnce(new RpcError('Request failed', 'AssetWorkspaceAssetNotFoundError'))
+    await expect(fetchMedia(net, session, 't1', { type: 'path', path: '/Users/me/secret/a.png' })).rejects.toThrow(MEDIA_ERRORS.notFound)
     expect(fetch).not.toHaveBeenCalled()
   })
 })

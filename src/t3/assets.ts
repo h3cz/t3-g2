@@ -1,7 +1,7 @@
 import type { Net } from '../net'
 import { isServerPath, type MediaSource } from '../glasses/media'
 import { AuthError } from './http'
-import { rpc } from './rpc'
+import { rpc, RpcError } from './rpc'
 import type { Session } from './session'
 
 /** Bigger files are not downloaded to the phone for a 576 x 288 grey picture. */
@@ -20,8 +20,31 @@ export const MEDIA_ERRORS = {
   gone: 'The file is gone or the link expired.',
   refused: 'T3 refused the file link. Try again.',
   sign: 'T3 could not make a link to the file.',
+  notFound: 'T3 could not find that file, or will not share it.',
+  needsFiles: 'This pairing cannot read files. Pair again with filesystem:read.',
+  fileType: 'T3 will not preview this kind of file.',
+  serverTooOld: 'Update T3 on that computer to show this file.',
   failed: 'Could not download the file.',
 } as const
+
+/**
+ * The fixed message for a failed `assets.createUrl`, picked by the server's error type only. What the
+ * server said (which can name private paths) never reaches the screen.
+ */
+export function signingError(error: unknown): string {
+  if (!(error instanceof RpcError)) return MEDIA_ERRORS.sign
+  switch (error.tag) {
+    case 'EnvironmentAuthorizationError': return MEDIA_ERRORS.needsFiles
+    case 'AssetWorkspaceAssetNotFoundError':
+    case 'AssetAttachmentNotFoundError':
+    case 'AssetWorkspaceContextNotFoundError':
+    case 'AssetWorkspacePathValidationError': return MEDIA_ERRORS.notFound
+    case 'AssetPreviewTypeValidationError': return MEDIA_ERRORS.fileType
+    // The server could not decode the request: a T3 from before this kind of link.
+    case 'Die': return /^Expected\b/.test(error.message) ? MEDIA_ERRORS.serverTooOld : MEDIA_ERRORS.sign
+    default: return MEDIA_ERRORS.sign
+  }
+}
 
 /** A signed asset route is exactly `/api/assets/<token>/<name>`: no query, fragment, dot segments or encoding tricks. */
 const ASSET_ROUTE = /^\/api\/assets\/[A-Za-z0-9._~-]+\/[\w.~%!$&'()*+,;=:-]+$/
@@ -125,7 +148,7 @@ export async function fetchMedia(net: Net, session: Session, threadId: string, s
     // The session itself was refused: kept typed so the pairing is handled. Anything else the server
     // said is replaced by a fixed message.
     if (error instanceof AuthError) throw error
-    throw new Error(MEDIA_ERRORS.sign)
+    throw new Error(signingError(error))
   }
   signal?.throwIfAborted()
   const url = signedAssetUrl(session.origin, minted?.relativeUrl)
