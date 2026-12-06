@@ -5,8 +5,17 @@ import { WAIT_LIMIT_SECONDS } from '../audio/hold'
 import type { Fleet, FleetState, OpenHandler } from '../fleet'
 import { DEFAULT_SETTINGS } from '../settings'
 import type { ServerConfig } from '../t3/serverConfig'
-import type { PinnedThread } from '../t3/types'
+import type { PinnedThread, ThreadMessage } from '../t3/types'
+import { emptyLive, type ThreadLive } from '../t3/activity'
+import type { MediaSource } from './media'
 import { GlassesController } from './controller'
+import { encodePng } from './raster'
+import { fetchMedia, MEDIA_ERRORS } from '../t3/assets'
+import type { Net } from '../net'
+
+/** T3's RPC, for the test that goes through the real download path: only `assets.createUrl` is answered. */
+const rpcCall = vi.fn()
+vi.mock('../t3/rpc', async original => ({ ...(await original<typeof import('../t3/rpc')>()), rpc: (...args: unknown[]) => rpcCall(...args) }))
 
 /**
  * The controller driven end to end through the SDK event handler it registers, as the glasses deliver
@@ -41,14 +50,29 @@ const speech = () => {
 
 function setup(sendDelay = 3) {
   const threads = new Map<string, PinnedThread>([['a', threadOf('a', 'Thread A')], ['b', threadOf('b', 'Thread B')]])
+  /** Messages a thread shows when opened, by thread id (a thread not listed loads nothing). */
+  const chats: Record<string, ThreadMessage[]> = {}
+  /** Downloads of pictures, through the machine (which only ever talks to its own server). */
+  const media = vi.fn(async (_machineId: string, _threadId: string, _source: MediaSource, _signal?: AbortSignal) => ({ bytes: encodePng({ w: 4, h: 4, data: new Uint8Array(16) }), mimeType: 'image/png' }))
+  /** Pictures pushed to the glasses, by container. */
+  const pushed = vi.fn(async (_update: { containerID?: number; imageData?: unknown }) => 0)
+  /** Every page layout the glasses were given. */
+  const pages: Array<{ imageObject?: Array<{ width?: number; height?: number; xPosition?: number; yPosition?: number; containerID?: number }> }> = []
   const sendVoice = vi.fn(async (_thread: { id: string }, _wav: Uint8Array, _prompt: string) => {})
   /** New threads, by the machine that launched them, with the settings each launch was given. */
   const launch = vi.fn(async (_machineId: string, _input: { settings: { projectId: string; model: string; runtimeMode: string } }) => 'new-thread')
   const makeMachine = (id: string, label: string, projects: { id: string; title: string }[]) => lenient({
     id,
     record: { id, label },
+    /** The pairing: re-pairing replaces the session, which a test does by assigning a new one. */
+    session: { origin: `https://${id}.example`, accessToken: `token-${id}`, expiresAt: Number.MAX_SAFE_INTEGER, scope: '' },
     thread: (threadId: string) => (id === 'm1' ? threads.get(threadId) : undefined),
-    openThread: () => ({ close() {} }),
+    openThread: (threadId: string, onLive: (live: ThreadLive) => void) => {
+      const messages = id === 'm1' ? chats[threadId] : undefined
+      if (messages) queueMicrotask(() => onLive({ ...emptyLive(), sequence: 1, messages }))
+      return { close() {} }
+    },
+    media: (threadId: string, source: MediaSource, signal?: AbortSignal) => media(id, threadId, source, signal),
     projects: () => projects,
     config: () => configs[id] ?? Promise.reject(new Error('offline')),
     sendVoice,
@@ -64,14 +88,15 @@ function setup(sendDelay = 3) {
   let handler: (event: EvenHubEvent) => void = () => {}
   const bridge = lenient({
     onEvenHubEvent: (fn: (event: EvenHubEvent) => void) => { handler = fn; return () => {} },
-    createStartUpPageContainer: async () => 0,
-    rebuildPageContainer: async () => true,
+    createStartUpPageContainer: async (page: (typeof pages)[number]) => { pages.push(page); return 0 },
+    rebuildPageContainer: async (page: (typeof pages)[number]) => { pages.push(page); return true },
     textContainerUpgrade: async () => true,
-    updateImageRawData: async () => 0,
+    updateImageRawData: pushed,
     shutDownPageContainer: async () => true,
     audioControl: async () => true,
   })
   let openHandler: OpenHandler = () => false
+  let subscriber: (state: FleetState) => void = () => {}
   const state: FleetState = {
     phase: 'ready',
     machines: [{ id: 'm1', label: 'Box', host: 'box', link: 'live', error: null, canOperate: true, threadCount: 2 }],
@@ -85,7 +110,7 @@ function setup(sendDelay = 3) {
     state,
     machine: (id: string | null | undefined) => (id ? machines[id] : undefined),
     get defaultMachine() { return machines[state.defaultMachineId ?? ''] },
-    subscribe: () => () => {},
+    subscribe: (fn: (state: FleetState) => void) => { subscriber = fn; return () => {} },
     setOpenHandler: (fn: OpenHandler) => { openHandler = fn },
     updateSettings: (patch: Partial<FleetState['settings']>) => saveSettings(patch),
     setDefaultMachine: async (id: string) => { state.defaultMachineId = id },
@@ -102,6 +127,7 @@ function setup(sendDelay = 3) {
     refresh(): Promise<void>
     /** What each text slot on the glasses last showed. */
     sent: Map<string, string>
+    decodeImage: (bytes: Uint8Array, mime: string, box: { w: number; h: number }) => Promise<{ w: number; h: number; data: Uint8Array }>
   }
 
   const send = async (event: EvenHubEvent) => { handler(event); await vi.advanceTimersByTimeAsync(0) }
@@ -111,13 +137,16 @@ function setup(sendDelay = 3) {
     release: () => send({ sysEvent: { eventType: T.LONG_PRESS_RELEASE_EVENT } } as EvenHubEvent),
     doubleTap: () => send({ sysEvent: { eventType: T.DOUBLE_CLICK_EVENT } } as EvenHubEvent),
     swipe: () => send({ textEvent: { eventType: T.SCROLL_BOTTOM_EVENT } } as EvenHubEvent),
+    swipeUp: () => send({ textEvent: { eventType: T.SCROLL_TOP_EVENT } } as EvenHubEvent),
     foregroundExit: () => send({ sysEvent: { eventType: T.FOREGROUND_EXIT_EVENT } } as EvenHubEvent),
     foregroundEnter: () => send({ sysEvent: { eventType: T.FOREGROUND_ENTER_EVENT } } as EvenHubEvent),
     menu: (itemID: number) => send({ menuItemClickEvent: { itemID } } as EvenHubEvent),
     audio: () => send({ audioEvent: { audioPcm: speech() } } as EvenHubEvent),
   }
   return {
-    controller, peek, threads, sendVoice, launch, input, state, configs,
+    controller, peek, threads, sendVoice, launch, input, state, configs, chats, media, pushed, pages, machines,
+    /** The fleet announces a change (a pairing added, replaced or removed). */
+    emit: () => { subscriber(state); return vi.advanceTimersByTimeAsync(0) },
     /** Pairs the second machine too, so the compose screen offers a machine picker. */
     pairSecond() {
       state.machines = [...state.machines, { id: 'm2', label: 'Other box', host: 'other', link: 'live', error: null, canOperate: true, threadCount: 0 }]
@@ -589,5 +618,315 @@ describe('picking the machine and project on the compose screen, with a held voi
     await vi.advanceTimersByTimeAsync(0)
     expect(g.state.settings.projectId).toBe('p1')
     expect(g.state.defaultMachineId).toBe('m1')
+  })
+})
+
+describe('pictures in a thread', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  const at = '2026-12-05T10:00:00.000Z'
+  const reply = (text: string, attachments?: ThreadMessage['attachments']): ThreadMessage => ({ id: `m-${text.length}`, role: 'assistant', text, streaming: false, createdAt: at, attachments })
+  /** Stands in for the WebView's image decoder: a grey ramp the size the picture would be drawn at. */
+  const fakeDecode = async (_bytes: Uint8Array, _mime: string, box: { w: number; h: number }) => {
+    const w = Math.min(box.w, 400)
+    const h = Math.min(box.h, 200)
+    return { w, h, data: Uint8Array.from({ length: w * h }, (_, i) => (i % w) * 255 / w) }
+  }
+
+  async function openWithPicture(messages: ThreadMessage[]) {
+    const g = setup()
+    g.chats.a = messages
+    g.peek.decodeImage = fakeDecode
+    await g.start()
+    await g.openFromPhone('a')
+    await vi.advanceTimersByTimeAsync(400)
+    return g
+  }
+
+  it('shows an ▣ image line, and a tap fetches it on demand and pushes the tiles', async () => {
+    const g = await openWithPicture([reply('Here is the chart.', [{ type: 'image', id: 'att-1', name: 'chart.png', mimeType: 'image/png', sizeBytes: 900 }])])
+    expect(g.peek.sent.get('body')).toContain('▣ image: chart.png')
+    expect(g.peek.statusRow(false).text).toContain('tap: view image')
+    expect(g.media).not.toHaveBeenCalled() // nothing is downloaded until asked
+
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(g.peek.screen).toBe('media')
+    expect(g.media).toHaveBeenCalledTimes(1)
+    expect(g.media.mock.calls[0][2]).toMatchObject({ type: 'attachment', id: 'att-1' })
+    // A 400 x 200 picture fits the 576 x 257 area as 2 x 2 tiles, each within one 288 x 144 container.
+    const page = g.pages.at(-1)!
+    expect(page.imageObject?.length).toBe(4)
+    for (const tile of page.imageObject!) {
+      expect(tile.width).toBeLessThanOrEqual(288)
+      expect(tile.height).toBeLessThanOrEqual(144)
+      expect(tile.width).toBeGreaterThanOrEqual(20)
+    }
+    expect(g.pushed).toHaveBeenCalledTimes(4)
+    expect(new Set(g.pushed.mock.calls.map(c => c[0].containerID)).size).toBe(4)
+    expect(g.peek.sent.get('head')).toContain('chart.png')
+
+    await g.input.doubleTap()
+    expect(g.peek.screen).toBe('thread')
+    expect(g.peek.sent.get('body')).toContain('▣ image: chart.png')
+  })
+
+  it('reopening the same picture uses the cached copy: no second download', async () => {
+    const g = await openWithPicture([reply('Chart', [{ type: 'image', id: 'att-1', name: 'chart.png', mimeType: 'image/png' }])])
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    await g.input.doubleTap()
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(g.peek.screen).toBe('media')
+    expect(g.media).toHaveBeenCalledTimes(1)
+  })
+
+  it('swiping through pictures only downloads the one you stop on', async () => {
+    const g = await openWithPicture([
+      reply('three charts ![one](/tmp/one.png) ![two](/tmp/two.png)', [{ type: 'image', id: 'att-3', name: 'three.png', mimeType: 'image/png' }]),
+    ])
+    let release: () => void = () => {}
+    g.media.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve({ bytes: new Uint8Array(4), mimeType: 'image/png' }) }))
+    await g.input.menu(15) // View newest image: the attachment, 3/3
+    expect(g.peek.sent.get('side')).toContain('3/3')
+    await g.input.swipe() // already the newest: stays
+    // Swipe back twice while the first download is still running.
+    await g.input.swipeUp()
+    await g.input.swipeUp()
+    release()
+    await vi.advanceTimersByTimeAsync(400)
+    // att-3 (in flight, aborted by the swipe) and then only the one landed on, "one"; "two" was swiped past.
+    expect(g.media).toHaveBeenCalledTimes(2)
+    expect(g.media.mock.calls[1][2]).toEqual({ type: 'path', path: '/tmp/one.png' })
+    expect(g.peek.sent.get('side')).toContain('1/3')
+  })
+
+  it('a link to another site is listed but never fetched', async () => {
+    const g = await openWithPicture([reply('see ![logo](https://cdn.example/logo.png)')])
+    expect(g.peek.sent.get('body')).toContain('▣ image (link, open on phone): logo')
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(g.media).not.toHaveBeenCalled()
+    expect(g.peek.sent.get('body')).toContain('another site')
+  })
+
+  it('an HTML render shows as a text outline', async () => {
+    const g = await openWithPicture([reply('Rendered the report.', [{ type: 'file', id: 'att-h', name: 'report.html', mimeType: 'text/html' }])])
+    g.media.mockResolvedValueOnce({ bytes: new TextEncoder().encode('<!doctype html><title>Q3</title><h2>Revenue</h2><p>Up 12%</p><script>evil()</script>'), mimeType: 'text/html' })
+    expect(g.peek.sent.get('body')).toContain('▣ HTML: report.html')
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(g.peek.sent.get('body')).toContain('# Revenue')
+    expect(g.peek.sent.get('body')).toContain('Up 12%')
+    expect(g.peek.sent.get('body')).not.toContain('evil')
+    expect(g.pushed).not.toHaveBeenCalled()
+  })
+
+  it('an HTML page with no readable text says to open it on the phone', async () => {
+    const g = await openWithPicture([reply('Canvas app', [{ type: 'file', id: 'att-c', name: 'app.html', mimeType: 'text/html' }])])
+    g.media.mockResolvedValueOnce({ bytes: new TextEncoder().encode('<html><body><canvas></canvas><script>draw()</script></body></html>'), mimeType: 'text/html' })
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(g.peek.sent.get('body')).toContain('HTML embed — open on phone')
+  })
+
+  it('a failed download says why, and a tap tries again', async () => {
+    const g = await openWithPicture([reply('Chart', [{ type: 'image', id: 'att-1', name: 'chart.png', mimeType: 'image/png' }])])
+    g.media.mockRejectedValueOnce(new Error('The file is gone or the link expired.'))
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(g.peek.sent.get('body')).toContain('link expired')
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(g.media).toHaveBeenCalledTimes(2)
+    expect(g.pushed).toHaveBeenCalled()
+  })
+
+  const chart = () => [reply('Chart', [{ type: 'image', id: 'att-1', name: 'chart.png', mimeType: 'image/png' }])]
+  const lastPage = (g: ReturnType<typeof setup>) => g.pages.at(-1)!
+
+  it('during a send countdown the picture does not open, so a swipe cannot become "send now"', async () => {
+    const g = await openWithPicture(chart())
+    await g.record()
+    expect(g.peek.hold).not.toBeNull()
+    await g.input.menu(15) // View newest image
+    expect(g.peek.screen).toBe('thread')
+    expect(g.media).not.toHaveBeenCalled()
+    expect(g.sendVoice).not.toHaveBeenCalled()
+  })
+
+  it('a swipe on a picture is never taken as "send now", however the countdown started', async () => {
+    const g = await openWithPicture(chart())
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(g.peek.screen).toBe('media')
+    // Force the state the guard protects against: a countdown running while a picture is up.
+    const sendNow = vi.fn()
+    ;(g.peek as unknown as { hold: unknown }).hold = { sendNow, wait() {}, cancel() {}, pause() {}, resume() {} }
+    await g.input.swipe()
+    await g.input.swipeUp()
+    expect(sendNow).not.toHaveBeenCalled()
+    expect(g.peek.screen).toBe('media')
+    ;(g.peek as unknown as { hold: unknown }).hold = null
+  })
+
+  it('the same attachment id in another thread is downloaded for that thread, not served from the cache', async () => {
+    const g = setup()
+    g.chats.a = chart()
+    g.chats.b = chart() // same message id and attachment id, different thread
+    g.peek.decodeImage = fakeDecode
+    await g.start()
+    await g.openFromPhone('a')
+    await vi.advanceTimersByTimeAsync(400)
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    await g.input.doubleTap()
+    await g.openFromPhone('b')
+    await vi.advanceTimersByTimeAsync(400)
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(g.media).toHaveBeenCalledTimes(2)
+    expect(g.media.mock.calls.map(c => c[1])).toEqual(['a', 'b'])
+  })
+
+  it('re-pairing the machine empties the cache: the picture is downloaded again', async () => {
+    const g = await openWithPicture(chart())
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    await g.input.doubleTap()
+    const m1 = g.machines.m1 as unknown as { session: { accessToken: string } }
+    m1.session = { ...m1.session, accessToken: 'a-new-pairing' }
+    await g.emit()
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(g.peek.screen).toBe('media')
+    expect(g.media).toHaveBeenCalledTimes(2)
+  })
+
+  it('unpairing while a picture is up closes it', async () => {
+    const g = await openWithPicture(chart())
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    const machines = g.machines as Record<string, unknown>
+    delete machines.m1
+    await g.emit()
+    expect(g.peek.screen).not.toBe('media')
+  })
+
+  it('pairing or unpairing another machine leaves the picture loading', async () => {
+    const g = await openWithPicture(chart())
+    let signal: AbortSignal | undefined
+    let release: (() => void) | undefined
+    g.media.mockImplementationOnce((_m, _t, _s, s) => { signal = s; return new Promise(resolve => { release = () => resolve({ bytes: encodePng({ w: 4, h: 4, data: new Uint8Array(16) }), mimeType: 'image/png' }) }) })
+    await g.input.tap()
+    g.pairSecond()
+    await g.emit()
+    g.state.machines = g.state.machines.filter(m => m.id !== 'm2')
+    await g.emit()
+    expect(signal?.aborted).toBe(false)
+    expect(g.peek.screen).toBe('media')
+    release?.()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(g.pushed).toHaveBeenCalled()
+  })
+
+  it('unpairing the machine a picture is from closes it with a notice', async () => {
+    const g = await openWithPicture(chart())
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    const machines = g.machines as Record<string, unknown>
+    delete machines.m1
+    await g.emit()
+    expect(g.peek.screen).not.toBe('media')
+    expect(g.peek.notice).toMatch(/unpaired/i)
+  })
+
+  it('a stalled download gives up at the deadline, and a tap tries again', async () => {
+    const g = await openWithPicture(chart())
+    g.media.mockImplementationOnce(() => new Promise(() => {}))
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(g.peek.sent.get('body')).toContain('took too long')
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(g.media).toHaveBeenCalledTimes(2)
+    expect(g.pushed).toHaveBeenCalled()
+  })
+
+  it('going back aborts the download in flight', async () => {
+    const g = await openWithPicture(chart())
+    let signal: AbortSignal | undefined
+    g.media.mockImplementationOnce((_m, _t, _s, s) => { signal = s; return new Promise(() => {}) })
+    await g.input.tap()
+    expect(signal?.aborted).toBe(false)
+    await g.input.doubleTap()
+    expect(signal?.aborted).toBe(true)
+  })
+
+  it('tiles for a picture that is no longer showing stop going out', async () => {
+    const g = await openWithPicture(chart())
+    g.pushed.mockImplementation(() => new Promise(resolve => setTimeout(() => resolve(0), 1000)))
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(g.pushed).toHaveBeenCalledTimes(1) // the first of four tiles is going out
+    await g.input.doubleTap()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(g.peek.screen).toBe('thread')
+    expect(g.pushed).toHaveBeenCalledTimes(1)
+  })
+
+  it('a tile the glasses refuse clears the partial picture and shows an error; a tap redraws it', async () => {
+    const g = await openWithPicture(chart())
+    g.pushed.mockResolvedValueOnce(0).mockResolvedValueOnce(3) // 3 = sendFailed
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(g.pushed).toHaveBeenCalledTimes(2) // stops at the failure
+    expect(g.peek.sent.get('body')).toContain('did not take the picture')
+    expect(lastPage(g).imageObject).toBeUndefined() // the error page has no picture containers
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(g.media).toHaveBeenCalledTimes(1) // redrawn from the cached copy
+    expect(lastPage(g).imageObject?.length).toBe(4)
+    expect(g.pushed).toHaveBeenCalledTimes(6)
+  })
+
+  it('downloads from the paired server: signs with assets.createUrl, fetches that path on its origin only', async () => {
+    const g = await openWithPicture(chart())
+    const session = { origin: 'https://mac.tail.ts.net', accessToken: 'secret', expiresAt: Number.MAX_SAFE_INTEGER, scope: '' }
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => new Response(encodePng({ w: 4, h: 4, data: new Uint8Array(16) }) as BodyInit, { headers: { 'content-type': 'image/png' } }))
+    const net = { fetch, WebSocket: class {}, inEven: false } as unknown as Net
+    const m1 = g.machines.m1 as unknown as { media: (threadId: string, source: MediaSource, signal?: AbortSignal) => unknown }
+    m1.media = (threadId, source, signal) => fetchMedia(net, session, threadId, source, undefined, signal)
+    rpcCall.mockReset()
+    rpcCall.mockResolvedValueOnce({ relativeUrl: '/api/assets/tok.sig/chart.png' })
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(rpcCall).toHaveBeenCalledWith(net, session, 'assets.createUrl', { resource: expect.objectContaining({ _tag: 'attachment', attachmentId: 'att-1' }) })
+    expect(fetch.mock.calls.map(c => c[0])).toEqual(['https://mac.tail.ts.net/api/assets/tok.sig/chart.png'])
+    expect(JSON.stringify(fetch.mock.calls[0][1])).not.toContain('secret')
+    expect(lastPage(g).imageObject?.length).toBe(4)
+
+    // A signed link to anywhere else is not fetched, and the message never shows the link.
+    await g.input.doubleTap()
+    const g2 = await openWithPicture([reply('Other', [{ type: 'image', id: 'att-2', name: 'x.png', mimeType: 'image/png' }])])
+    const m2 = g2.machines.m1 as unknown as typeof m1
+    m2.media = (threadId, source, signal) => fetchMedia(net, session, threadId, source, undefined, signal)
+    rpcCall.mockResolvedValueOnce({ relativeUrl: '//evil.example/api/assets/LEAK/x.png' })
+    await g2.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(g2.peek.sent.get('body')).toContain(MEDIA_ERRORS.noLink)
+    expect(g2.peek.sent.get('body')).not.toContain('LEAK')
+  })
+
+  it('holding while looking at a picture does not start a recording', async () => {
+    const g = await openWithPicture([reply('Chart', [{ type: 'image', id: 'att-1', name: 'chart.png', mimeType: 'image/png' }])])
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    await g.input.longPress()
+    expect(g.peek.screen).toBe('media')
+    expect(g.peek.statusRow(false).text).not.toContain('REC')
   })
 })

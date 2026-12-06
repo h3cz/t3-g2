@@ -4,6 +4,7 @@ import type { ListField } from '../settings'
 import type { Glance } from '../t3/machine'
 import { isBusy } from '../t3/pinned'
 import type { PinnedThread, ThreadMessage, ThreadStatus } from '../t3/types'
+import { mediaLine, mediaOf, stripImages, type Media } from './media'
 
 /**
  * Screen geometry. Every row is one 27 px text line; the 288 px screen holds 10. Rows sit 4 px from
@@ -293,12 +294,31 @@ export function chatLines(
   senderName: (threadId: string) => string | undefined = () => undefined,
   gap = true,
 ): string[] {
+  return chatView(messages, widthPx, limit, senderName, gap).lines
+}
+
+/** A picture or HTML render in the chat, and the line that stands for it. */
+export interface ChatMedia { line: number; media: Media }
+
+/**
+ * Chat lines plus where the pictures are. An agent's reply is followed by one `▣ image: name` line per
+ * picture (attachments and markdown images alike), which a tap on the glasses opens full screen.
+ */
+export function chatView(
+  messages: ThreadMessage[],
+  widthPx = TEXT_W,
+  limit = MAX_MESSAGES,
+  senderName: (threadId: string) => string | undefined = () => undefined,
+  gap = true,
+): { lines: string[]; media: ChatMedia[] } {
   const lines: string[] = []
+  const media: ChatMedia[] = []
   const recent = messages.filter(m => m.role === 'user' || m.role === 'assistant').slice(-limit)
   const youPrefix = '> '
   for (const message of recent) {
-    const text = displayText(message)
-    if (!text) continue
+    const found = mediaOf(message)
+    const text = displayText(found.length ? { ...message, text: stripImages(message.text) } : message)
+    if (!text && !found.length) continue
     if (gap && lines.length) lines.push('')
     if (isFromAgent(message)) {
       const from = (message.senderThreadId && senderName(message.senderThreadId)) || 'agent'
@@ -307,12 +327,18 @@ export function chatLines(
       // Your own messages take one line: you know what you said, the reply is what matters.
       lines.push(youPrefix + fitWidth(text, widthPx - textWidth(youPrefix)))
     } else {
-      const body = wrapWidth(text, widthPx - charWidth('…'))
-      if (message.streaming) body[body.length - 1] = `${body.at(-1) ?? ''}…`
-      lines.push(...body)
+      if (text) {
+        const body = wrapWidth(text, widthPx - charWidth('…'))
+        if (message.streaming) body[body.length - 1] = `${body.at(-1) ?? ''}…`
+        lines.push(...body)
+      }
+      for (const item of found) {
+        media.push({ line: lines.length, media: item })
+        lines.push(fitWidth(mediaLine(item), widthPx))
+      }
     }
   }
-  return lines
+  return { lines, media }
 }
 
 /** Thread scrollbar, measured from the bottom because the chat follows the newest line. */

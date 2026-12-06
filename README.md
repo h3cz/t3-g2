@@ -33,14 +33,15 @@ The glasses have pages. Tap, then hold, to open the menu and switch; double tap 
 - **Scrolling** follows new output. Swipe up to read back; it stops following and shows `▼ 3 new · tap for latest`. Tap, or swipe back to the bottom, to resume.
 - **Questions and approvals**: when an agent asks something, the live line says `★ a question for you · tap to answer`. Tap to answer one question at a time: swipe to an option, tap to pick (or tick, for multi-select), or hold to say your answer. Approvals (run a command, change files) work the same way with the agent's own options.
 - **Messages from other agents** show as a single line: `▷ sending thread: message`.
+- **Pictures and HTML from agents**: an image attached to a reply, or a markdown image (`![alt](/path/on/the/machine.png)` or a `data:image/...` URI), shows as a `▣ image: name` line. Tap while it is on screen (or pick **View newest image** in the menu) to see it full screen: it is downloaded only then, only from the paired server, scaled, dithered to the glasses' 16 greys and drawn in up to four image containers. Swipe for the thread's other pictures, double tap to go back. The last picture is kept, so reopening it is instant. An HTML attachment opens as a text outline (title, headings, paragraphs, lists, tables); a page with no readable text says `HTML embed — open on phone`. A markdown image on another site is listed but never fetched.
 - **Voice**: hold the touchpad, speak, release to send. The message steers the running turn if there is one. Empty, too-short or silent recordings are never sent. After you release there is a short wait (3 seconds by default, set on the phone, or none): the bottom line counts down, a swipe sends straight away, and tap, then hold cancels it (so does **Cancel voice send** in the menu). The tap stops the countdown, so the message waits until you swipe to send or hold to cancel; with neither for a minute it is discarded. A queued message keeps its original destination: a reply goes to the thread you recorded it in, and a new thread or page starts on the machine and project chosen when you recorded it, even if you open another thread or change those settings while it waits. If its page was removed or its machine unpaired by then, the message is discarded; if its thread was deleted, the send fails and says so. Tap, then hold, opens the glasses menu: **Record hands-free** keeps recording after you let go (tap sends, double tap pauses). A double tap mid-recording (for example to dismiss a notification) pauses it: hold to continue, tap to send, swipe to discard.
 
 | Gesture | List | Thread | Dashboard | Usage | Tasks | Your pages |
 |---|---|---|---|---|---|---|
 | Swipe | move | scroll history | pick a "needs you" line | pick a provider or account | pick a task | scroll |
-| Tap | open | answer a question, or jump to latest | twice: allow; a question opens | open a provider; twice on an account: use a reset credit | twice: run now | |
+| Tap | open | answer a question, open the picture on screen, or jump to latest | twice: allow; a question opens | open a provider; twice on an account: use a reset credit | twice: run now | |
 | Hold, release | jump to top | record, send | | | | record a change, send |
-| Tap, then hold (menu) | pages, new page | hands-free, cancel send, quick replies | allow, deny, pages | pages, refresh, back | pause or resume, pages | update now, hands-free, pages |
+| Tap, then hold (menu) | pages, new page | hands-free, cancel send, view newest image, quick replies | allow, deny, pages | pages, refresh, back | pause or resume, pages | update now, hands-free, pages |
 | Double tap | first page, then exit | back | first page | back to overview, then first page | first page | first page |
 
 ## On the phone
@@ -129,6 +130,7 @@ tools/calibrate.html   measures the firmware font's glyph widths in the simulato
 - `POST /oauth/token` exchanges the one-time pairing code for a bearer session.
 - `orchestration.subscribeShell` (thread list) and `orchestration.subscribeThread` (messages and activity) stream over WebSocket; it falls back to polling if sockets are blocked.
 - Dashboard, usage and tasks: `server.refreshProviders` (a machine's own provider limits), the `subscribeServerConfig` stream with `usageLimitSources` (accounts behind a limit source such as a proxy), `server.getUsageSummary` (spend and tokens), `server.getHostResources`, `scheduledTasks.list` / `runNow` / `setEnabled`, and `provider.consumeResetCredit` to reset a limit (for a source account, with the account and credit ids).
+- Pictures: message `attachments` and markdown images in replies. `assets.createUrl` signs one (`attachment`, `media-file` or `workspace-file`), and the app downloads that `/api/assets/<token>/<name>` path from the same server only (the path is checked to stay on the paired origin; the signed token is the permission, so no bearer header is sent).
 - Voice: `attachments.createUploadUrl`, upload the WAV, then `message.dispatch` with `deliveryIntent: steer`, or `orchestration.launchThread` for new threads.
 
 ## Privacy
