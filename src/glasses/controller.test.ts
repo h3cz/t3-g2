@@ -2437,6 +2437,28 @@ describe('smart quick replies: answers suggested from the agent\'s last message'
     for (const name of ['Replies: Both', 'Replies: Smart only', 'Replies: Default only']) expect(new TextEncoder().encode(name).length).toBeLessThanOrEqual(32)
   })
 
+  it('the Replies item changes the mode even with more pages than the page menu lists', async () => {
+    const { g } = await openA([agent('a1', 'Want me to open a PR?')])
+    const extra = Array.from({ length: 30 }, (_, i) => ({ id: `thread:m1:p${i}` as const, machineId: 'm1', threadId: `p${i}`, title: `Page ${i}`, updates: 'timer' as const }))
+    g.state.settings = { ...g.state.settings, threadPages: extra, pages: [...g.state.settings.pages, ...extra.map(p => p.id)] }
+    const before = g.peek.page
+    await g.input.menu(MENU_REPLY_MODE)
+    await vi.advanceTimersByTimeAsync(400)
+    expect(g.state.settings.quickReplyMode).toBe('smart')
+    expect(g.peek.page).toBe(before)
+  })
+
+  it('the Replies item is ignored while a send countdown holds the glasses', async () => {
+    const { g } = await openA([agent('a1', 'Want me to open a PR?')])
+    const lock = g.controller as unknown as { hold: unknown }
+    lock.hold = { cancel() {} }
+    await g.input.menu(MENU_REPLY_MODE)
+    await vi.advanceTimersByTimeAsync(400)
+    expect(g.state.settings.quickReplyMode).toBe('both')
+    expect(g.peek.notice).not.toBe('Quick replies: Smart only')
+    lock.hold = null
+  })
+
   it('Smart only falls back to the fixed replies when the last message suggests nothing', async () => {
     const { g, update } = await openA([agent('a1', 'Done. The build is green and the branch is pushed.')])
     g.state.settings = { ...g.state.settings, quickReplyMode: 'smart' }

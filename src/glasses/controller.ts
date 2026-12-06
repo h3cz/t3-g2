@@ -81,6 +81,8 @@ const MIN_SMART = 2
 const ALERT_MS = 8_000
 /** Menu ids for switching page: MENU_PAGE + the page's index in PAGES. */
 const MENU_PAGE = 20
+/** The page menu lists at most this many pages, so only MENU_PAGE to MENU_PAGE + 5 switch page. */
+const PAGE_MENU_MAX = 6
 const ROWS_TOTAL = 10
 /** Body rows on the dashboard and usage pages, between the header and the status row. */
 const PAGE_ROWS = ROWS_TOTAL - 2
@@ -761,7 +763,7 @@ export class GlassesController {
   /** Menu entries that switch page; the current page is marked. */
   private pageMenu(): Array<[number, string]> {
     if (this.pages.length < 2) return []
-    return this.pages.slice(0, 6).map((page, i) => [MENU_PAGE + i, `${page === this.page ? '● ' : ''}${this.pageLabel(page)}`])
+    return this.pages.slice(0, PAGE_MENU_MAX).map((page, i) => [MENU_PAGE + i, `${page === this.page ? '● ' : ''}${this.pageLabel(page)}`])
   }
 
   /** Stops following the threads a list or the dashboard was showing; the next page says what it needs. */
@@ -2586,9 +2588,13 @@ export class GlassesController {
 
   /** The thread menu's Replies item: on to the next mode, saved like a change on the phone. */
   private async cycleReplyMode() {
-    if (this.screen !== 'thread') return
+    // A menu drawn before recording or a send countdown began can still be clicked. The switch is hidden
+    // then, so ignore it rather than change settings under the voice lock.
+    if (this.screen !== 'thread' || this.hold || this.recorder.busy) return
     const quickReplyMode = nextQuickReplyMode(this.fleet.state.settings.quickReplyMode)
     await this.fleet.updateSettings({ quickReplyMode })
+    // Recording may have started while saving: keep its status row instead of covering it.
+    if (this.hold || this.recorder.busy) return
     await this.showNotice(`Quick replies: ${quickReplyModeLabel(quickReplyMode)}`, 2500)
   }
 
@@ -3058,7 +3064,7 @@ export class GlassesController {
         if (this.hold) this.hold.cancel()
         // The hold of tap-then-hold has usually cancelled it already; keep that notice.
         else if (Date.now() - this.cancelledAt > 10_000) void this.showNotice('Nothing to cancel.', 2000)
-      } else if (item >= MENU_PAGE && item < MENU_PAGE + this.pages.length) {
+      } else if (item >= MENU_PAGE && item < MENU_PAGE + Math.min(PAGE_MENU_MAX, this.pages.length)) {
         this.switchPage(this.pages[item - MENU_PAGE])
       } else if (item >= MENU_QUICK && item < MENU_QUICK + 5) {
         const reply = this.fleet.state.settings.quickReplies[item - MENU_QUICK]
