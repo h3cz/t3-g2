@@ -33,6 +33,7 @@ import { MEDIA_MARK, type Media } from './media'
 import { decodePixels, MediaLoader, rerender, type Shown } from './mediaView'
 import { isMediaMenuItem, mediaMenu, mediaMenuAction } from './mediaMenu'
 import { crc32, MAX_TILES, toTiles, type RenderChoice } from './raster'
+import { changedTiles, focusOf, sendOrder, type Lead, type Point } from './tileSync'
 import {
   drawRect, fitScale, markView, nextMode, panBy, regionWindow, roomAround, sameView, segmentRegions, viewport, zoomBy, zoomSteps, type ZoomState,
 } from './zoom'
@@ -201,7 +202,15 @@ export class GlassesController {
   private rendering: Promise<void> = Promise.resolve()
   /** A hands-free recording: started from the menu, so it keeps going after the touchpad is released. */
   private latched = false
-  private latest: { layout: string; boxes: Box[]; menu?: Array<[number, string]>; images?: ImageSlot[]; onImages?: (ok: boolean) => void; pictures: string; swap: boolean } | null = null
+  private latest: { layout: string; boxes: Box[]; menu?: Array<[number, string]>; images?: ImageSlot[]; onImages?: (ok: boolean) => void; pictures: string; swap: boolean; focus?: Point } | null = null
+  /**
+   * Set once the glasses refuse a picture sent into a container that already showed one (see `swap` in
+   * draw). Untested on hardware, so the first refusal turns swapping off for the rest of the session and
+   * every new picture rebuilds the page instead.
+   */
+  private swapRefused = false
+  /** Which way the last swipe moved a zoomed picture, so the tiles on that side go out first. */
+  private panLead: Lead | null = null
   /** The layout of the newest draw asked for: picture tiles still going out for an older one are dropped. */
   private wanted = ''
   /** The picture keys of the newest draw asked for (see `swap` in draw). */
@@ -353,10 +362,14 @@ export class GlassesController {
    * `swap`: the pictures may change without the page being rebuilt. The page is then only rebuilt when the
    * containers' places change (so they must be in `nextLayout`), and a new picture in the same container is
    * sent on its own, skipping tiles whose key is unchanged: panning a zoomed picture costs its changed
-   * tiles, not a rebuild and all four.
+   * tiles, not a rebuild and all four. Changed tiles go out nearest `focus` first (the picture's centre by
+   * default), and once a newer draw is asked for, the rest of an older one's tiles are dropped. If the
+   * glasses refuse a swapped tile, the page is rebuilt instead, and swapping stays off for the session.
    */
-  private draw(nextLayout: string, nextBoxes: Box[], menu?: Array<[number, string]>, image?: ImageSlot | ImageSlot[], onImages?: (ok: boolean) => void, swap = false): Promise<void> {
+  private draw(nextLayout: string, nextBoxes: Box[], menu?: Array<[number, string]>, image?: ImageSlot | ImageSlot[], onImages?: (ok: boolean) => void, options: { swap?: boolean; focus?: Point } = {}): Promise<void> {
     const images = (Array.isArray(image) ? image : image ? [image] : []).slice(0, MAX_TILES)
+    const swap = !!options.swap && !this.swapRefused
+    const { focus } = options
     // Only the newest frame matters: a frame queued behind a slow BLE update is dropped rather than
     // painted late over a newer screen.
     // The firmware takes at most 10 menu items of 32 bytes each, and rejects the whole page otherwise.
@@ -376,17 +389,19 @@ export class GlassesController {
       if (at >= 0) boxes.splice(at, 1)
     }
     if (boxes.length > MAX_TEXT_BOXES) console.error('[t3-g2] too many containers on', nextLayout, boxes.length)
-    this.latest = { layout: signature, boxes, menu, images, onImages, pictures, swap }
+    this.latest = { layout: signature, boxes, menu, images, onImages, pictures, swap, focus }
     this.wanted = signature
     this.wantedPictures = pictures
     this.rendering = this.rendering.catch(() => {}).then(async () => {
       const frame = this.latest
       if (!frame) return
       this.latest = null
-      const { layout, boxes, menu, images, onImages, pictures, swap } = frame
+      const { layout, boxes, menu, images, onImages, pictures, swap, focus } = frame
       // A newer frame is wanted: tiles for this one stop going out.
       const stale = () => this.wanted !== layout || this.wantedPictures !== pictures
-      if (layout === this.layout && this.created) {
+      const tiles = images ?? []
+      // A swap frame asked for before swapping was refused rebuilds like any other new picture.
+      if (layout === this.layout && this.created && !(swap && this.swapRefused)) {
         for (const box of boxes) {
           const text = box.text || ' '
           if (this.sent.get(box.slot) === text && this.bright.get(box.slot) === box.brightness) continue
@@ -398,15 +413,19 @@ export class GlassesController {
           })).catch(() => false)
         }
         // Without `swap` the picture keys are part of the layout: the same layout is the same pictures.
-        const changed = swap && images ? images.flatMap((image, i) => (this.tileKeys[i] === image.key ? [] : [i])) : []
+        const changed = swap ? changedTiles(this.tileKeys, tiles.map(t => t.key)) : []
         if (!changed.length) return
         let ok = true
-        for (const i of changed) {
+        for (const i of sendOrder(tiles, changed, focus)) {
           if (stale()) return
-          if (!images || !(await this.sendTile(i, images[i]))) { ok = false; break }
+          if (!(await this.sendTile(i, tiles[i]))) { ok = false; break }
         }
-        if (!stale()) onImages?.(ok)
-        return
+        if (ok) { if (!stale()) onImages?.(true); return }
+        // The glasses refused a picture sent into a container that already showed one. Whether they take
+        // that at all is unknown, so stop trying for this session and rebuild the page for this one.
+        console.warn('[t3-g2] the glasses refused a swapped picture; rebuilding pages for new pictures from now on')
+        this.swapRefused = true
+        if (stale()) { this.layout = ''; return }
       }
       this.layout = layout
       this.sent.clear()
@@ -457,9 +476,9 @@ export class GlassesController {
       // One at a time: the glasses take a picture over BLE in about a second and do not queue them.
       // Each tile is a separate call; once a newer screen is wanted, the rest of these are not sent.
       let ok = true
-      for (const [i, image] of (images ?? []).entries()) {
+      for (const i of sendOrder(tiles, tiles.map((_, i) => i), focus)) {
         if (stale()) return
-        if (!(await this.sendTile(i, image))) { ok = false; break }
+        if (!(await this.sendTile(i, tiles[i]))) { ok = false; break }
       }
       if (stale()) return
       onImages?.(ok)
@@ -1288,6 +1307,7 @@ export class GlassesController {
       ? zoomBy(shown.zoom, steps, zoom.view, delta)
       : panBy(shown.zoom, steps, zoom.view, zoom.mode === 'panX' ? 'x' : 'y', delta)
     if (sameView(view, zoom.view)) return true
+    if (zoom.mode !== 'zoom') this.panLead = { dx: Math.sign(view.cx - zoom.view.cx), dy: Math.sign(view.cy - zoom.view.cy) }
     viewer.zoom = view.step === 0 ? null : { ...zoom, view }
     void this.renderMedia()
     return true
@@ -1392,12 +1412,15 @@ export class GlassesController {
     // Keyed by content, so a tile that comes out the same (a mode change that leaves it alone) is not sent again.
     const tiles: ImageSlot[] = prepared.tiles.map((t, i) => ({ key: `${media.key}#${i}:${crc32(t.png).toString(16)}`, x: placed.x + t.x, y: placed.y + t.y, w: t.w, h: t.h, png: t.png }))
     const where = `${placed.x},${placed.y},${placed.img.w}x${placed.img.h}`
+    // After a pan, the side the new part of the picture came in from goes out first.
+    const focus = focusOf(tiles, this.panLead)
+    this.panLead = null
     return this.draw(`media-zoom:${media.key}:${where}`, [], mediaMenu(shown.info, { regions: zoom.kind === 'regions' }), tiles, ok => {
       if (ok || this.viewer !== viewer || viewer.shown !== shown) return
       viewer.zoom = null
       viewer.shown = { kind: 'error', message: 'The glasses did not take the picture.' }
       if (this.screen === 'media') void this.renderMedia()
-    }, true)
+    }, { swap: true, focus })
   }
 
   /** The time of day at the right end of the header row, or nothing (and no reserved width) when hidden. */

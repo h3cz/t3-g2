@@ -25,6 +25,13 @@ export interface FakeGlasses {
    * than the app sends, so the downscale shows), 'none' answers at once with nothing, like the simulator.
    */
   camera: 'photo' | 'none'
+  /** How long each picture takes to reach the glasses, like BLE (about a second on hardware). */
+  imageDelayMs: number
+  /**
+   * Refuse a picture sent into an image container that already took one since the page was built: how the
+   * glasses would behave if they only take a container's picture once per page.
+   */
+  refuseSwap: boolean
 }
 
 declare global {
@@ -38,11 +45,14 @@ declare global {
 /** Runs in the browser before any page script. Must be self-contained (it is serialized). */
 export function installFakeBridge() {
   type TextObject = { containerID?: number; containerName?: string; content?: string }
-  const g: FakeGlasses = { calls: [], text: {}, names: {}, storage: {}, imageContainers: [], images: [], menu: [], camera: 'photo' }
+  const g: FakeGlasses = { calls: [], text: {}, names: {}, storage: {}, imageContainers: [], images: [], menu: [], camera: 'photo', imageDelayMs: 0, refuseSwap: false }
   window.__glasses = g
+  /** Image containers that took a picture since the page was last built. */
+  let filled = new Set<number | undefined>()
   const keyOf = (id: number | undefined, name?: string) => name ?? g.names[id ?? -1] ?? String(id)
   const layout = (data: { textObject?: TextObject[]; imageObject?: FakeGlasses['imageContainers']; menuObject?: { menuItems?: { itemName?: string }[] } }) => {
     g.imageContainers = data?.imageObject ?? []
+    filled = new Set()
     g.menu = (data?.menuObject?.menuItems ?? []).map(i => i.itemName ?? '')
     g.text = {}
     g.names = {}
@@ -69,7 +79,11 @@ export function installFakeBridge() {
           // The SDK sends the PNG as a list of byte values; read its size from the IHDR chunk.
           const bytes = (data.imageData ?? []) as number[]
           const u32 = (at: number) => ((bytes[at] << 24) | (bytes[at + 1] << 16) | (bytes[at + 2] << 8) | bytes[at + 3]) >>> 0
-          g.images.push({ containerID: data.containerID as number | undefined, bytes: bytes.length, width: u32(16), height: u32(20) })
+          if (g.imageDelayMs) await new Promise(resolve => setTimeout(resolve, g.imageDelayMs))
+          const containerID = data.containerID as number | undefined
+          if (g.refuseSwap && filled.has(containerID)) return 3 // sendFailed
+          filled.add(containerID)
+          g.images.push({ containerID, bytes: bytes.length, width: u32(16), height: u32(20) })
           return 0
         }
         case 'captureImageFromCamera': {

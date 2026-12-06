@@ -1072,6 +1072,82 @@ describe('pictures in a thread', () => {
       expect(g.peek.sent.has('head')).toBe(false) // still zoomed, now drawn inverted
     })
 
+    /** Zoomed in, in Pan across, with every tile up. */
+    async function panning() {
+      const g = await opened()
+      await g.input.tap()
+      await vi.advanceTimersByTimeAsync(50)
+      await g.input.tap()
+      await vi.advanceTimersByTimeAsync(50)
+      expect(zoomPeek(g)).toMatchObject({ mode: 'panX' })
+      return g
+    }
+    /** Each tile takes a second to reach the glasses, as over BLE. */
+    const slowUploads = (g: ReturnType<typeof setup>) => g.pushed.mockImplementation(() => new Promise<number>(resolve => setTimeout(() => resolve(0), 1000)))
+
+    it('swipes made while tiles are still going out coalesce: only the newest view is sent, without a rebuild', async () => {
+      const g = await panning()
+      const pages = g.pages.length
+      slowUploads(g)
+      const before = g.pushed.mock.calls.length
+      // Right, back, and right again, all while the first tile of the first pan is on its way.
+      await g.input.swipe()
+      await g.input.swipeUp()
+      await g.input.swipe()
+      await vi.advanceTimersByTimeAsync(10_000)
+      const burst = g.pushed.mock.calls.length - before
+      expect(burst).toBeGreaterThan(0)
+      // At most the four tiles of one view, not one view's worth per swipe.
+      expect(burst).toBeLessThanOrEqual(4)
+      expect(g.pages.length).toBe(pages)
+
+      // Back, and right again once only the first tile of the move back went out: the rest of the move
+      // back is dropped, and only that one tile needs to be put right.
+      const settled = g.pushed.mock.calls.length
+      await g.input.swipeUp()
+      await vi.advanceTimersByTimeAsync(500)
+      await g.input.swipe()
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(g.pushed.mock.calls.length - settled).toBe(2)
+      const [first, second] = g.pushed.mock.calls.slice(settled).map(([update]) => update.containerID)
+      expect(second).toBe(first)
+      expect(g.pages.length).toBe(pages)
+    })
+
+    it('after a pan, the tiles on the side the new part came in from go out first', async () => {
+      const g = await panning()
+      const before = g.pushed.mock.calls.length
+      await g.input.swipe() // right: the right-hand containers (12 and 14) first
+      await vi.advanceTimersByTimeAsync(50)
+      const sent = g.pushed.mock.calls.slice(before).map(([update]) => update.containerID)
+      expect(sent.length).toBeGreaterThanOrEqual(2)
+      const right = [12, 14].filter(id => sent.includes(id))
+      expect(sent.slice(0, right.length).sort()).toEqual(right)
+    })
+
+    it('if the glasses refuse a tile swapped into a container, the page is rebuilt instead, for the rest of the session', async () => {
+      const g = await opened()
+      await g.input.tap() // zoomed: a new page, four tiles
+      await vi.advanceTimersByTimeAsync(50)
+      const pages = g.pages.length
+      const before = g.pushed.mock.calls.length
+      g.pushed.mockResolvedValueOnce(3) // sendFailed
+      await g.input.tap() // Pan across: changed tiles swapped, the first refused
+      await vi.advanceTimersByTimeAsync(50)
+      expect(g.pages.length).toBe(pages + 1)
+      expect(g.pushed.mock.calls.length - before).toBe(1 + 4)
+      // Still zoomed in, not the error screen.
+      expect(zoomPeek(g)).toMatchObject({ kind: 'zoom', mode: 'panX' })
+      expect(g.peek.sent.has('head')).toBe(false)
+
+      // From now on every new view is a rebuild and all its tiles.
+      const after = g.pushed.mock.calls.length
+      await g.input.swipe()
+      await vi.advanceTimersByTimeAsync(50)
+      expect(g.pages.length).toBe(pages + 2)
+      expect(g.pushed.mock.calls.length - after).toBe(4)
+    })
+
     it('Regions in the menu steps through the picture with swipes; double tap goes back to Fit', async () => {
       const g = await opened()
       const regions = () => (lastPage(g).menuObject?.menuItems ?? []).find(i => i.itemName?.endsWith('Regions'))!

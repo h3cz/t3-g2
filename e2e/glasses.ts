@@ -3,6 +3,7 @@ import { installFakeBridge } from './fake-bridge'
 import { FakeT3, type FakeMachine } from './fake-t3'
 
 /** OsEventTypeList values from the Even SDK, as the glasses send them. */
+const SCROLL_TOP = 1
 const SCROLL_BOTTOM = 2
 const DOUBLE_CLICK = 3
 const LONG_PRESS = 9
@@ -31,6 +32,7 @@ export class Glasses {
   /** A tap arrives as a text event whose eventType (CLICK, 0) is omitted on the wire. */
   tap() { return this.send('textEvent', {}) }
   swipe() { return this.send('textEvent', { eventType: SCROLL_BOTTOM }) }
+  swipeUp() { return this.send('textEvent', { eventType: SCROLL_TOP }) }
   doubleTap() { return this.send('sysEvent', { eventType: DOUBLE_CLICK }) }
   longPress() { return this.send('sysEvent', { eventType: LONG_PRESS }) }
   release() { return this.send('sysEvent', { eventType: LONG_PRESS_RELEASE }) }

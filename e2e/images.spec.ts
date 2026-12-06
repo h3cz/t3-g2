@@ -1,4 +1,5 @@
-import { expect, test } from './glasses'
+import type { Page } from '@playwright/test'
+import { expect, test, type Glasses } from './glasses'
 
 test('a picture in a reply shows as ▣ image; a tap pushes it to the glasses in tiles, double tap goes back', async ({ page, glasses }) => {
   await page.getByText('Try the demo').click()
@@ -109,4 +110,65 @@ test('zoom: a tap zooms to the whole screen, taps change what a swipe does, swip
   await glasses.expectText('head', '▣ image: ci-build-times.png')
   await glasses.doubleTap()
   await glasses.expectText('head', 'Why did CI get slow?')
+})
+
+test.describe('fast pan', () => {
+  const pushed = (page: Page) => page.evaluate(() => window.__glasses.images.length)
+  const count = (page: Page, method: string) => page.evaluate(m => window.__glasses.calls.filter(c => c.method === m).length, method)
+
+  /** The demo chart zoomed in, in Pan across, with every tile up. */
+  async function panning(page: Page, glasses: Glasses) {
+    await page.getByText('Try the demo').click()
+    await page.getByText('Why did CI get slow?').click()
+    await glasses.expectText('body', '▣ image: ci-build-times.png')
+    await glasses.tap()
+    await expect.poll(() => pushed(page)).toBe(4)
+    await glasses.tap()
+    await expect.poll(() => pushed(page)).toBe(8)
+    await glasses.tap()
+    await expect.poll(() => pushed(page)).toBe(10)
+  }
+
+  test('swipes made while tiles upload send only the newest view, with no page rebuilds', async ({ page, glasses }) => {
+    await panning(page, glasses)
+    // Uploads as slow as BLE, then three pans in a row before the first one's tiles are up.
+    await page.evaluate(() => { window.__glasses.imageDelayMs = 400 })
+    const rebuilds = await count(page, 'rebuildPageContainer')
+    const updates = await count(page, 'updateImageRawData')
+    await glasses.swipe()
+    await glasses.swipeUp()
+    await glasses.swipe()
+    await expect.poll(() => count(page, 'updateImageRawData')).toBeGreaterThan(updates)
+    // Let every upload still in flight finish.
+    await page.waitForTimeout(2500)
+    // Without coalescing each of the three views would send its four tiles (12 calls).
+    expect(await count(page, 'updateImageRawData') - updates).toBeLessThanOrEqual(4)
+    expect(await count(page, 'rebuildPageContainer')).toBe(rebuilds)
+  })
+
+  test('if the glasses refuse a picture swapped into a container, panning rebuilds the page instead and still shows the picture', async ({ page, glasses }) => {
+    await page.getByText('Try the demo').click()
+    await page.getByText('Why did CI get slow?').click()
+    await glasses.expectText('body', '▣ image: ci-build-times.png')
+    await page.evaluate(() => { window.__glasses.refuseSwap = true })
+    await glasses.tap()
+    await expect.poll(() => pushed(page)).toBe(4)
+    await glasses.tap()
+    await expect.poll(() => pushed(page)).toBe(8)
+    const rebuilds = await count(page, 'rebuildPageContainer')
+
+    // Pan across: the swapped tile is refused, so the page is rebuilt and all four go out.
+    await glasses.tap()
+    await expect.poll(() => count(page, 'rebuildPageContainer')).toBe(rebuilds + 1)
+    await expect.poll(() => pushed(page)).toBe(12)
+    expect(await glasses.text('body')).not.toContain('did not take')
+    expect(await glasses.text('head')).toBe('')
+
+    // Remembered: the next pan rebuilds straight away, with no refused swap first.
+    const updates = await count(page, 'updateImageRawData')
+    await glasses.swipe()
+    await expect.poll(() => count(page, 'rebuildPageContainer')).toBe(rebuilds + 2)
+    await expect.poll(() => pushed(page)).toBe(16)
+    expect(await count(page, 'updateImageRawData') - updates).toBe(4)
+  })
 })
