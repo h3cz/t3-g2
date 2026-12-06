@@ -131,6 +131,17 @@ describe('asking T3 for a picture', () => {
     expect(cancelled).toBe(true)
   })
 
+  it('a signed link the server refuses is a file error, not a lost session', async () => {
+    const { AuthError } = await import('./http')
+    rpc.mockResolvedValue({ relativeUrl: '/api/assets/t/x.png' })
+    for (const status of [401, 403]) {
+      const { net } = netWith(() => new Response('no', { status }))
+      const error = await fetchMedia(net, session, 't1', attachment).catch((e: Error) => e)
+      expect(error).not.toBeInstanceOf(AuthError)
+      expect((error as Error).message).toBe(MEDIA_ERRORS.refused)
+    }
+  })
+
   it('stops downloading a body it refuses for its declared size', async () => {
     rpc.mockResolvedValue({ relativeUrl: '/api/assets/t/x.png' })
     let cancelled = false

@@ -18,6 +18,7 @@ export const MEDIA_ERRORS = {
   openOnPhone: 'Open it on your phone.',
   noLink: 'T3 did not give a usable link to the file.',
   gone: 'The file is gone or the link expired.',
+  refused: 'T3 refused the file link. Try again.',
   failed: 'Could not download the file.',
 } as const
 
@@ -127,8 +128,12 @@ export async function fetchMedia(net: Net, session: Session, threadId: string, s
     // A network error's message can carry the URL; say nothing specific.
     throw new Error(MEDIA_ERRORS.failed)
   }
-  if (response.status === 401 || response.status === 403) throw new AuthError()
-  if (!response.ok) throw new Error(response.status === 404 ? MEDIA_ERRORS.gone : MEDIA_ERRORS.failed)
+  // The signed route carries its own permission, not the session's: a refusal there is a problem with
+  // this file's link, never a reason to drop the pairing.
+  if (!response.ok) {
+    discard(response)
+    throw new Error(response.status === 404 ? MEDIA_ERRORS.gone : response.status === 401 || response.status === 403 ? MEDIA_ERRORS.refused : MEDIA_ERRORS.failed)
+  }
   let bytes: Uint8Array
   try { bytes = await readCapped(response, max, signal) } catch (error) {
     throw new Error(error instanceof Error && error.message === MEDIA_ERRORS.tooBig ? MEDIA_ERRORS.tooBig : MEDIA_ERRORS.failed)
