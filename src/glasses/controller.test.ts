@@ -11,6 +11,7 @@ import type { MediaSource } from './media'
 import { GlassesController, SNAP_CAPTURE_MS } from './controller'
 import { DestinationChangedError } from '../t3/launch'
 import { encodePng } from './raster'
+import { textWidth } from './font'
 import { fetchMedia, MEDIA_ERRORS } from '../t3/assets'
 import { CameraUnavailableError } from '../camera/photo'
 import { PHOTO_TEXT } from '../t3/send'
@@ -749,6 +750,19 @@ describe('pictures in a thread', () => {
     expect(g.peek.sent.get('side')).toContain('1/3')
   })
 
+  it('a long hint gives way, so a notice on a picture keeps half the header', async () => {
+    const g = await openWithPicture([
+      reply('three charts ![one](/tmp/one.png) ![two](/tmp/two.png)', [{ type: 'image', id: 'att-3', name: 'three.png', mimeType: 'image/png' }]),
+    ])
+    await g.input.menu(15) // View newest image
+    await vi.advanceTimersByTimeAsync(400)
+    const side = g.peek.sent.get('side') ?? ''
+    expect(side).toContain('3/3')
+    expect(textWidth(side.trim())).toBeLessThanOrEqual(288)
+    await (g.controller as unknown as { showNotice(message: string, ms: number): Promise<void> }).showNotice('Stopped waiting. Anything already asked keeps going in T3.', 3500)
+    expect(g.peek.sent.get('head')).toContain('Stopped waiting. Anything')
+  })
+
   it('a link to another site is listed but never fetched', async () => {
     const g = await openWithPicture([reply('see ![logo](https://cdn.example/logo.png)')])
     expect(g.peek.sent.get('body')).toContain('▣ image (link, open on phone): logo')
@@ -1072,6 +1086,22 @@ describe('pictures in a thread', () => {
       expect(g.peek.sent.has('head')).toBe(false) // still zoomed, now drawn inverted
     })
 
+    it('when the menu opens with no hold reported (the glasses leave the foreground), the tap is undone and drawn once back', async () => {
+      const g = await opened()
+      await g.input.tap()
+      await vi.advanceTimersByTimeAsync(50)
+      expect(zoomPeek(g)).not.toBeNull()
+      const pages = g.pages.length
+      await g.input.foregroundExit() // the Even menu opens
+      await vi.advanceTimersByTimeAsync(50)
+      expect(zoomPeek(g)).toBeNull()
+      expect(g.pages.length).toBe(pages) // nothing drawn under the menu
+      await g.input.foregroundEnter() // closed without a pick
+      await vi.advanceTimersByTimeAsync(50)
+      expect(g.peek.sent.get('head')).toContain('chart.png')
+      expect(g.pages.length).toBe(pages + 1)
+    })
+
     /** Zoomed in, in Pan across, with every tile up. */
     async function panning() {
       const g = await opened()
@@ -1278,6 +1308,58 @@ describe('pictures in a thread', () => {
       expect(g.peek.sent.get('head')).toContain('Stopped waiting')
       await reply('ask-1', 'TOO LATE')
       expect(g.peek.sent.get('body') ?? '').not.toContain('TOO LATE')
+    })
+
+    it('asked from a zoomed view, stopping the wait shows its notice in the picture header', async () => {
+      const { g } = await onPicture()
+      await g.input.tap() // zoom in
+      await vi.advanceTimersByTimeAsync(50)
+      await g.input.swipe() // a gesture after the tap, so the menu pick keeps the zoom
+      await vi.advanceTimersByTimeAsync(50)
+      expect(viewerPeek(g).viewer?.zoom).not.toBeNull()
+      await pick(g, 'Read text')
+      await vi.advanceTimersByTimeAsync(50)
+      await g.input.doubleTap()
+      expect(viewerPeek(g).viewer?.zoom).toBeNull()
+      expect(g.peek.sent.get('head')).toContain('Stopped waiting')
+    })
+
+    it('Read text does not clear the sending state of another send', async () => {
+      const { g } = await onPicture()
+      let finish: (id: string) => void = () => {}
+      g.launch.mockImplementation(() => new Promise<string>(resolve => { finish = resolve }))
+      await pick(g, 'Read text')
+      await vi.advanceTimersByTimeAsync(50)
+      expect(g.launch).toHaveBeenCalledTimes(1)
+      const ctl = g.controller as unknown as { sending: boolean }
+      ctl.sending = true // meanwhile a voice reply started uploading
+      finish('ask-1')
+      await vi.advanceTimersByTimeAsync(50)
+      expect(ctl.sending).toBe(true)
+    })
+
+    it('a picture named by a relative path goes along as its bytes; an absolute path is named', async () => {
+      const g = await openWithPicture([reply('charts ![rel](out/rel.png) ![abs](/srv/abs.png)')])
+      g.launch.mockImplementation(async () => 'ask-1')
+      g.machines.m1.openThread = () => ({ close() {} })
+      await g.input.menu(15) // View newest image: /srv/abs.png
+      await vi.advanceTimersByTimeAsync(400)
+      await pick(g, 'Read text')
+      await vi.advanceTimersByTimeAsync(50)
+      const abs = g.launch.mock.calls[0][1] as { text: string; photo?: unknown }
+      expect(abs.text).toContain('`/srv/abs.png`')
+      expect(abs.photo).toBeUndefined()
+
+      await g.input.doubleTap() // stop waiting
+      await g.input.swipeUp() // the relative one
+      await vi.advanceTimersByTimeAsync(400)
+      await pick(g, 'Read text')
+      await vi.advanceTimersByTimeAsync(50)
+      const rel = g.launch.mock.calls[1][1] as { text: string; photo?: { name: string } }
+      expect(rel.text).not.toContain('out/rel.png')
+      expect(rel.text).toContain('attached')
+      expect(rel.photo).toBeDefined()
+      expect(g.media.mock.lastCall?.[2]).toEqual({ type: 'path', path: 'out/rel.png' })
     })
 
     it('with no answer in time, the wait ends with a message; the thread keeps going on the machine', async () => {

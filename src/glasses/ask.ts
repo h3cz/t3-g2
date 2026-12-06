@@ -39,11 +39,23 @@ export interface ParsedAnswer {
   svg: string | null
 }
 
+/**
+ * Whether the prompt can name the picture by its file path. Only a plain absolute path qualifies: a relative
+ * one was written for the workspace of the thread it came from, and the new thread may start in another
+ * (a worktree), and a path is model output, so one that could break out of its backticks is not trusted.
+ * Anything else goes along as an attachment, fetched through the thread the picture is from.
+ */
+export function namedByPath(source: MediaSource): source is Extract<MediaSource, { type: 'path' }> {
+  if (source.type !== 'path') return false
+  const path = source.path
+  return path.length <= MAX_PATH && /^(\/|[A-Za-z]:[\\/])/.test(path) && !/[`\u0000-\u001f\u007f]/.test(path)
+}
+
+const MAX_PATH = 512
+
 /** How the prompt names the picture: a file on the machine by its path, or the attachment that goes with it. */
 export function imageReference(source: MediaSource, name: string): string {
-  if (source.type === 'path') {
-    return `The picture is the file \`${source.path}\` on this machine (relative to the workspace unless absolute). Open it and look at it.`
-  }
+  if (namedByPath(source)) return `The picture is the file \`${source.path}\` on this machine. Open it and look at it.`
   return `The picture${name ? ` (${name})` : ''} is attached to this message.`
 }
 

@@ -39,7 +39,7 @@ import {
 } from './zoom'
 import { contentChanged, initialScroll, jumpToBottom, scrollNewer, scrollOlder, visible, type ScrollState } from './scroll'
 import {
-  answerOf, ASK_SLOW_MS, ASK_TIMEOUT_MS, askPrompt, imageReference, parseAnswer, pickCouncil, regionRect, textBase64,
+  answerOf, ASK_SLOW_MS, ASK_TIMEOUT_MS, askPrompt, imageReference, namedByPath, parseAnswer, pickCouncil, regionRect, textBase64,
   type AskMode, type AskModel, type AskRegion,
 } from './ask'
 import { codexModel, generatedOf, generatePrompt, GENERATE_SLOW_MS, GENERATE_TIMEOUT_MS, pickGenerateMachine } from './generate'
@@ -118,6 +118,8 @@ const MEDIA_BOX = { w: FULL_W, h: SCREEN_H - rowY(1) }
  * mode change followed this soon by the hold is undone, so opening the menu leaves the view as it was.
  */
 const TAP_HOLD_MS = 2500
+/** The widest the picture header's hint may be, so its title or a notice keeps the rest of the row. */
+const MEDIA_HINT_MAX = 288
 type Slot = keyof typeof C
 
 /** Text brightness, 0 (dimmest) to 4. */
@@ -299,6 +301,8 @@ export class GlassesController {
    * every new picture rebuilds the page instead.
    */
   private swapRefused = false
+  /** A picture view changed while something else had the screen (the Even menu); drawn when the glasses are back. */
+  private mediaRedraw = false
   /** Which way the last swipe moved a zoomed picture, so the tiles on that side go out first. */
   private panLead: Lead | null = null
   /** The layout of the newest draw asked for: picture tiles still going out for an older one are dropped. */
@@ -1384,14 +1388,15 @@ export class GlassesController {
   }
 
   /** The hold of "tap, then hold" (the glasses menu): the tap just before it did not mean to change the view. */
-  private undoMediaTap() {
+  private undoMediaTap(render = true) {
     const viewer = this.viewer
     const tap = viewer?.lastTap
     if (!viewer || !tap) return
     viewer.lastTap = null
     if (Date.now() - tap.at > TAP_HOLD_MS) return
     viewer.zoom = tap.before
-    void this.renderMedia()
+    if (render) void this.renderMedia()
+    else this.mediaRedraw = true
   }
 
   /** Back to Fit from a zoom or regions; false when already there (a double tap then closes the picture). */
@@ -1480,7 +1485,15 @@ export class GlassesController {
     const drawn = shown?.kind === 'image' ? `${shown.info.kind}${shown.info.inverted ? ' inv' : ''}` : ''
     if (shown?.kind === 'image' && viewer.zoom) return this.renderZoomed(viewer, media, shown, viewer.zoom)
     const zoomable = shown?.kind === 'image' && zoomSteps(shown.zoom).length > 1
-    const hint = [drawn, count, viewer.items.length > 1 ? 'swipe: next' : '', zoomable ? 'tap: zoom' : '', '2x: back'].filter(Boolean).join(' · ')
+    // The hint gives way first, so the title (and any notice, shown in its place) keeps at least half the row.
+    const swipeHint = viewer.items.length > 1 ? 'swipe: next' : ''
+    const tapHint = zoomable ? 'tap: zoom' : ''
+    const hint = [
+      [drawn, count, swipeHint, tapHint, '2x: back'],
+      [drawn, count, tapHint, '2x: back'],
+      [drawn, count, '2x: back'],
+      [count, '2x: back'],
+    ].map(parts => parts.filter(Boolean).join(' · ')).find(h => textWidth(h) + SAFETY_PX + 8 <= MEDIA_HINT_MAX) ?? '2x: back'
     const hintW = textWidth(hint) + SAFETY_PX + 8
     const label = media.kind === 'html' ? 'HTML' : 'image'
     const head: Box[] = [
@@ -1577,6 +1590,9 @@ export class GlassesController {
     if (this.screen !== 'media' || !viewer || viewer.shown?.kind !== 'image' || this.composeLocked()) return
     if (this.askShowing()) return
     this.stopAsk()
+    // Back at Fit, so what the ask leaves behind (a notice when it is stopped) has the header to show in.
+    viewer.zoom = null
+    viewer.lastTap = null
     const session: AskSession = {
       run: ++this.askRun, mode, phase: mode === 'read' ? 'sending' : 'recording', hidden: false,
       machineId: viewer.machineId, pairing: viewer.pairing, threadId: viewer.threadId, media: viewer.items[viewer.index],
@@ -1651,7 +1667,10 @@ export class GlassesController {
    * cancelled or the machine was removed or paired again.
    */
   private async sendAsk(session: AskSession, wav?: Uint8Array) {
-    if (this.ask !== session) { this.sending = false; return }
+    // A spoken question comes through deliver(), which set `sending`; Read text starts here directly and
+    // must not clear the flag of another send that is under way.
+    const owner = wav !== undefined
+    if (this.ask !== session) { if (owner) this.sending = false; return }
     session.phase = 'sending'
     session.startedAt = Date.now()
     void this.refresh()
@@ -1660,7 +1679,10 @@ export class GlassesController {
     try {
       if (!machine || !valid()) throw new DestinationChangedError()
       const { source, name } = session.media
-      const photo = source.type === 'path' ? undefined : await this.askImage(machine, session)
+      // A file is named only by an absolute path: the new thread may start in another workspace than the
+      // one a relative path was written in (a worktree), so otherwise the picture's bytes go along.
+      const byPath = namedByPath(source)
+      const photo = byPath ? undefined : await this.askImage(machine, session)
       const config = await machine.config().catch(() => null)
       const settings = this.fleet.state.settings
       const saved = { ...settings, projectId: machine.projectOf(session.threadId) ?? SCRATCH }
@@ -1678,7 +1700,7 @@ export class GlassesController {
         ...(photo ? { photo } : {}),
         stillValid: valid,
       })))
-      this.sending = false
+      if (owner) this.sending = false
       if (this.ask !== session) return // cancelled while the threads started; they keep going on the machine
       session.answers = targets.map((t, i) => ({ label: t.label, threadId: ids[i], live: null, blocked: false, result: null, candidate: null }))
       session.phase = 'waiting'
@@ -1690,7 +1712,7 @@ export class GlassesController {
       }))
       void this.refresh()
     } catch (error) {
-      this.sending = false
+      if (owner) this.sending = false
       if (this.ask !== session) return
       this.failAsk(session, error instanceof DestinationChangedError
         ? 'That machine was removed or paired again. Nothing was asked.'
@@ -1893,6 +1915,8 @@ export class GlassesController {
     if (this.gen || this.composeLocked()) return
     const state = this.fleet.state
     const viewer = from === 'media' ? this.viewer : null
+    // Back at Fit, so a notice (no machine, or the generate cancelled) has the picture's header to show in.
+    if (viewer) { viewer.zoom = null; viewer.lastTap = null }
     const current = viewer?.machineId ?? this.current?.machineId ?? this.fleet.defaultMachine?.id ?? null
     const id = pickGenerateMachine(state.machines, state.settings.generateMachine, current)
     const machine = id ? this.fleet.machine(id) : undefined
@@ -2919,10 +2943,20 @@ export class GlassesController {
     }
     // Something else took the screen (a notification, the Even menu): pause, don't lose the recording.
     if (any(T.FOREGROUND_EXIT_EVENT)) {
+      // The Even menu can open with no hold reported: the tap just before it did not mean to change the
+      // picture. Its view goes back now, but is only drawn once the glasses are back, not under the menu.
+      if (this.screen === 'media') this.undoMediaTap(false)
       void this.pauseRecording()
       return
     }
-    if (any(T.FOREGROUND_ENTER_EVENT)) { void this.fleet.machine(this.current?.machineId ?? this.fleet.defaultMachine?.id)?.poll(); return }
+    if (any(T.FOREGROUND_ENTER_EVENT)) {
+      if (this.mediaRedraw) {
+        this.mediaRedraw = false
+        if (this.screen === 'media') void this.renderMedia()
+      }
+      void this.fleet.machine(this.current?.machineId ?? this.fleet.defaultMachine?.id)?.poll()
+      return
+    }
 
     // The phone's camera is open: a double tap gives up on it (the host may never answer).
     if (this.snapping) {
