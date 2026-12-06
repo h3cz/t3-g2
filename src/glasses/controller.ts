@@ -166,7 +166,9 @@ export class GlassesController {
   private rendering: Promise<void> = Promise.resolve()
   /** A hands-free recording: started from the menu, so it keeps going after the touchpad is released. */
   private latched = false
-  private latest: { layout: string; boxes: Box[]; menu?: Array<[number, string]>; images?: ImageSlot[] } | null = null
+  private latest: { layout: string; boxes: Box[]; menu?: Array<[number, string]>; images?: ImageSlot[]; onImages?: (ok: boolean) => void } | null = null
+  /** The layout of the newest draw asked for: picture tiles still going out for an older one are dropped. */
+  private wanted = ''
   private cursorKey = 'new'
   /** The top-level page the list screen shows. */
   private page: Page | null = null
@@ -246,6 +248,7 @@ export class GlassesController {
 
   private async onFleet(state: FleetState) {
     if (state.phase === 'loading') return this.showMessage('T3 Code', 'Connecting...')
+    this.checkMediaPairings(state)
     if (state.phase === 'unpaired') {
       this.closeThreadStream()
       this.screen = 'status'
@@ -306,7 +309,7 @@ export class GlassesController {
    * Draws a screen. The first draw of a layout rebuilds the page; later draws with the same layout only
    * push the containers whose text or brightness changed, which is flicker-free and cheap over BLE.
    */
-  private draw(nextLayout: string, nextBoxes: Box[], menu?: Array<[number, string]>, image?: ImageSlot | ImageSlot[]): Promise<void> {
+  private draw(nextLayout: string, nextBoxes: Box[], menu?: Array<[number, string]>, image?: ImageSlot | ImageSlot[], onImages?: (ok: boolean) => void): Promise<void> {
     const images = (Array.isArray(image) ? image : image ? [image] : []).slice(0, MAX_TILES)
     // Only the newest frame matters: a frame queued behind a slow BLE update is dropped rather than
     // painted late over a newer screen.
@@ -326,12 +329,13 @@ export class GlassesController {
       if (at >= 0) boxes.splice(at, 1)
     }
     if (boxes.length > MAX_TEXT_BOXES) console.error('[t3-g2] too many containers on', nextLayout, boxes.length)
-    this.latest = { layout: signature, boxes, menu, images }
+    this.latest = { layout: signature, boxes, menu, images, onImages }
+    this.wanted = signature
     this.rendering = this.rendering.catch(() => {}).then(async () => {
       const frame = this.latest
       if (!frame) return
       this.latest = null
-      const { layout, boxes, menu, images } = frame
+      const { layout, boxes, menu, images, onImages } = frame
       if (layout === this.layout && this.created) {
         for (const box of boxes) {
           const text = box.text || ' '
@@ -389,11 +393,17 @@ export class GlassesController {
       }
       // The old page is still up if the glasses refused this one. Forget that this layout is showing, so
       // the next frame rebuilds instead of writing new text into the wrong page.
-      if (!shown) { this.layout = ''; return }
+      if (!shown) { this.layout = ''; onImages?.(false); return }
       // One at a time: the glasses take a picture over BLE in about a second and do not queue them.
+      // Each tile is a separate call; once a newer screen is wanted, the rest of these are not sent.
+      let ok = true
       for (const [i, image] of (images ?? []).entries()) {
-        await this.bridge.updateImageRawData(new this.sdk.ImageRawDataUpdate({ containerID: IMAGE_ID + i, containerName: imageName(i), imageData: image.png })).catch(() => undefined)
+        if (this.wanted !== layout) return
+        const result = await this.bridge.updateImageRawData(new this.sdk.ImageRawDataUpdate({ containerID: IMAGE_ID + i, containerName: imageName(i), imageData: image.png })).catch(() => undefined)
+        if (!this.sdk.ImageRawDataUpdateResult.isSuccess(this.sdk.ImageRawDataUpdateResult.normalize(result))) { ok = false; break }
       }
+      if (this.wanted !== layout) return
+      onImages?.(ok)
     })
     return this.rendering
   }
@@ -1032,25 +1042,59 @@ export class GlassesController {
 
   // --- pictures and HTML, full screen ------------------------------------------------------
 
-  private loader = new MediaLoader(media => {
+  private loader = new MediaLoader((media, signal) => {
     const viewer = this.viewer
     const machine = viewer && this.fleet.machine(viewer.machineId)
-    if (!viewer || !machine) return Promise.reject(new Error('The thread is no longer open.'))
-    return machine.media(viewer.threadId, media.source)
+    if (!viewer || !machine || this.pairingOf(viewer.machineId) !== viewer.pairing) return Promise.reject(new Error('The thread is no longer open.'))
+    return machine.media(viewer.threadId, media.source, signal)
   }, MEDIA_BOX, (bytes, mime, box) => this.decodeImage(bytes, mime, box))
+
+  /**
+   * Which pairing a machine id currently stands for. Re-pairing can keep the id but not the session, so
+   * a picture cached under the old pairing is never shown for the new one.
+   */
+  private pairingOf(machineId: string): string | null {
+    const machine = this.fleet.machine(machineId)
+    if (!machine) return null
+    const session = (machine as { session?: unknown }).session as { origin?: unknown; accessToken?: unknown } | undefined
+    const origin = typeof session?.origin === 'string' ? session.origin : ''
+    const token = typeof session?.accessToken === 'string' ? hashText(session.accessToken) : ''
+    return `${machineId}@${origin}#${token}`
+  }
+
+  /** The pairings the media cache was last checked against; a change (unpair, re-pair) empties it. */
+  private mediaPairings = ''
+
+  private checkMediaPairings(state: FleetState) {
+    const now = state.machines.map(m => this.pairingOf(m.id) ?? '').sort().join(',')
+    if (now === this.mediaPairings) return
+    this.mediaPairings = now
+    this.loader.clear()
+    if (this.viewer && this.pairingOf(this.viewer.machineId) !== this.viewer.pairing) {
+      this.viewer = null
+      if (this.screen === 'media') this.screen = this.current ? 'thread' : 'list'
+    }
+  }
 
   /** Bytes to grey pixels; the WebView's decoder, swapped out by tests that run without one. */
   private decodeImage = decodeToGray
 
   /** The picture view: the thread's pictures, which one is showing, and what it shows once loaded. */
-  private viewer: { machineId: string; threadId: string; items: Media[]; index: number; top: number; shown: Shown | null } | null = null
+  private viewer: { machineId: string; pairing: string; threadId: string; items: Media[]; index: number; top: number; shown: Shown | null } | null = null
 
   /** Opens the thread's `index`th picture (default: the newest) full screen. */
   private openMedia(index?: number) {
     if (!this.current) return
-    const items = this.chatData().media.map(m => m.media)
+    // Not while a voice message is recording, held, queued or sending: in the countdown a swipe means
+    // "send now", so a swipe meant for the next picture would send the message.
+    if (this.composeLocked()) return
+    const pairing = this.pairingOf(this.current.machineId)
+    if (!pairing) return
+    // The cache key says whose picture it is: pairing, thread, then the message and file (Media.key).
+    const scope = `${pairing}|${this.current.id}|`
+    const items = this.chatData().media.map(m => ({ ...m.media, key: scope + m.media.key }))
     if (!items.length) return
-    this.viewer = { machineId: this.current.machineId, threadId: this.current.id, items, index: Math.max(0, Math.min(items.length - 1, index ?? items.length - 1)), top: 0, shown: null }
+    this.viewer = { machineId: this.current.machineId, pairing, threadId: this.current.id, items, index: Math.max(0, Math.min(items.length - 1, index ?? items.length - 1)), top: 0, shown: null }
     this.screen = 'media'
     this.clearNotice()
     this.loadMedia()
@@ -1087,6 +1131,7 @@ export class GlassesController {
   }
 
   private closeMedia() {
+    // Aborts a download still running, so it cannot hold up the next picture.
     this.loader.cancel()
     this.viewer = null
     this.screen = this.current ? 'thread' : 'list'
@@ -1116,7 +1161,13 @@ export class GlassesController {
       const left = Math.floor((MEDIA_BOX.w - prepared.w) / 2)
       const top = rowY(1) + Math.floor((MEDIA_BOX.h - prepared.h) / 2)
       const tiles: ImageSlot[] = prepared.tiles.map((t, i) => ({ key: `${media.key}#${i}`, x: left + t.x, y: top + t.y, w: t.w, h: t.h, png: t.png }))
-      return this.draw(layout, head, undefined, tiles)
+      return this.draw(layout, head, undefined, tiles, ok => {
+        // A tile the glasses refused leaves part of a picture up. Show the error instead (a page with no
+        // picture containers, which clears the tiles); a tap redraws it from the cached copy.
+        if (ok || this.viewer !== viewer || viewer.shown !== shown) return
+        viewer.shown = { kind: 'error', message: 'The glasses did not take the picture.' }
+        if (this.screen === 'media') void this.renderMedia()
+      })
     }
     if (shown?.kind === 'text') {
       const lines = this.outline(shown.lines)
@@ -1766,7 +1817,8 @@ export class GlassesController {
     // so the hold (or Cancel in the menu it opens) cannot lose the race to a short countdown. A double tap
     // does nothing, so one meant for a notification cannot cancel the message by accident.
     if (this.hold) {
-      if (text === T.SCROLL_TOP_EVENT || text === T.SCROLL_BOTTOM_EVENT) holdInput(this.hold, 'swipe')
+      // A swipe on a picture is never "send now", however the picture came to be up.
+      if (text === T.SCROLL_TOP_EVENT || text === T.SCROLL_BOTTOM_EVENT) { if (this.screen !== 'media') holdInput(this.hold, 'swipe') }
       else if (sys === T.LONG_PRESS_EVENT) holdInput(this.hold, 'longPress')
       else if (any(T.FOREGROUND_EXIT_EVENT)) holdInput(this.hold, 'foregroundExit') // a notification or the Even menu is up
       else if (any(T.FOREGROUND_ENTER_EVENT)) holdInput(this.hold, 'foregroundEnter')
@@ -1843,7 +1895,7 @@ export class GlassesController {
         else { this.scroll = jumpToBottom(this.scroll); void this.renderThread() }
       }
       // Tap on a picture that failed to load tries again.
-      else if (this.screen === 'media' && this.viewer?.shown?.kind === 'error') this.loadMedia()
+      else if (this.screen === 'media' && this.viewer?.shown?.kind === 'error' && !this.composeLocked()) this.loadMedia()
       return
     }
 
@@ -1860,7 +1912,7 @@ export class GlassesController {
         void this.renderList()
       } else if (this.screen === 'list') this.moveCursor(up ? -1 : 1)
       else if (this.screen === 'answer' && this.answer) { this.answer.cursor += up ? -1 : 1; void this.renderAnswer() }
-      else if (this.screen === 'media') this.stepMedia(up ? -1 : 1)
+      else if (this.screen === 'media') { if (!this.composeLocked()) this.stepMedia(up ? -1 : 1) }
       else if (this.screen === 'compose' && !this.composeLocked()) {
         void (this.composeField === 'machine' && this.fleet.state.machines.length > 1 ? this.cycleComposeMachine(up ? -1 : 1) : this.cycleComposeProject(up ? -1 : 1))
       }

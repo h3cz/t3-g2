@@ -10,6 +10,12 @@ import { emptyLive, type ThreadLive } from '../t3/activity'
 import type { MediaSource } from './media'
 import { GlassesController } from './controller'
 import { encodePng } from './raster'
+import { fetchMedia, MEDIA_ERRORS } from '../t3/assets'
+import type { Net } from '../net'
+
+/** T3's RPC, for the test that goes through the real download path: only `assets.createUrl` is answered. */
+const rpcCall = vi.fn()
+vi.mock('../t3/rpc', async original => ({ ...(await original<typeof import('../t3/rpc')>()), rpc: (...args: unknown[]) => rpcCall(...args) }))
 
 /**
  * The controller driven end to end through the SDK event handler it registers, as the glasses deliver
@@ -47,7 +53,7 @@ function setup(sendDelay = 3) {
   /** Messages a thread shows when opened, by thread id (a thread not listed loads nothing). */
   const chats: Record<string, ThreadMessage[]> = {}
   /** Downloads of pictures, through the machine (which only ever talks to its own server). */
-  const media = vi.fn(async (_machineId: string, _threadId: string, _source: MediaSource) => ({ bytes: encodePng({ w: 4, h: 4, data: new Uint8Array(16) }), mimeType: 'image/png' }))
+  const media = vi.fn(async (_machineId: string, _threadId: string, _source: MediaSource, _signal?: AbortSignal) => ({ bytes: encodePng({ w: 4, h: 4, data: new Uint8Array(16) }), mimeType: 'image/png' }))
   /** Pictures pushed to the glasses, by container. */
   const pushed = vi.fn(async (_update: { containerID?: number; imageData?: unknown }) => 0)
   /** Every page layout the glasses were given. */
@@ -58,13 +64,15 @@ function setup(sendDelay = 3) {
   const makeMachine = (id: string, label: string, projects: { id: string; title: string }[]) => lenient({
     id,
     record: { id, label },
+    /** The pairing: re-pairing replaces the session, which a test does by assigning a new one. */
+    session: { origin: `https://${id}.example`, accessToken: `token-${id}`, expiresAt: Number.MAX_SAFE_INTEGER, scope: '' },
     thread: (threadId: string) => (id === 'm1' ? threads.get(threadId) : undefined),
     openThread: (threadId: string, onLive: (live: ThreadLive) => void) => {
       const messages = id === 'm1' ? chats[threadId] : undefined
       if (messages) queueMicrotask(() => onLive({ ...emptyLive(), sequence: 1, messages }))
       return { close() {} }
     },
-    media: (threadId: string, source: MediaSource) => media(id, threadId, source),
+    media: (threadId: string, source: MediaSource, signal?: AbortSignal) => media(id, threadId, source, signal),
     projects: () => projects,
     config: () => configs[id] ?? Promise.reject(new Error('offline')),
     sendVoice,
@@ -88,6 +96,7 @@ function setup(sendDelay = 3) {
     audioControl: async () => true,
   })
   let openHandler: OpenHandler = () => false
+  let subscriber: (state: FleetState) => void = () => {}
   const state: FleetState = {
     phase: 'ready',
     machines: [{ id: 'm1', label: 'Box', host: 'box', link: 'live', error: null, canOperate: true, threadCount: 2 }],
@@ -101,7 +110,7 @@ function setup(sendDelay = 3) {
     state,
     machine: (id: string | null | undefined) => (id ? machines[id] : undefined),
     get defaultMachine() { return machines[state.defaultMachineId ?? ''] },
-    subscribe: () => () => {},
+    subscribe: (fn: (state: FleetState) => void) => { subscriber = fn; return () => {} },
     setOpenHandler: (fn: OpenHandler) => { openHandler = fn },
     updateSettings: (patch: Partial<FleetState['settings']>) => saveSettings(patch),
     setDefaultMachine: async (id: string) => { state.defaultMachineId = id },
@@ -135,7 +144,9 @@ function setup(sendDelay = 3) {
     audio: () => send({ audioEvent: { audioPcm: speech() } } as EvenHubEvent),
   }
   return {
-    controller, peek, threads, sendVoice, launch, input, state, configs, chats, media, pushed, pages,
+    controller, peek, threads, sendVoice, launch, input, state, configs, chats, media, pushed, pages, machines,
+    /** The fleet announces a change (a pairing added, replaced or removed). */
+    emit: () => { subscriber(state); return vi.advanceTimersByTimeAsync(0) },
     /** Pairs the second machine too, so the compose screen offers a machine picker. */
     pairSecond() {
       state.machines = [...state.machines, { id: 'm2', label: 'Other box', host: 'other', link: 'live', error: null, canOperate: true, threadCount: 0 }]
@@ -731,6 +742,155 @@ describe('pictures in a thread', () => {
     await vi.advanceTimersByTimeAsync(50)
     expect(g.media).toHaveBeenCalledTimes(2)
     expect(g.pushed).toHaveBeenCalled()
+  })
+
+  const chart = () => [reply('Chart', [{ type: 'image', id: 'att-1', name: 'chart.png', mimeType: 'image/png' }])]
+  const lastPage = (g: ReturnType<typeof setup>) => g.pages.at(-1)!
+
+  it('during a send countdown the picture does not open, so a swipe cannot become "send now"', async () => {
+    const g = await openWithPicture(chart())
+    await g.record()
+    expect(g.peek.hold).not.toBeNull()
+    await g.input.menu(15) // View newest image
+    expect(g.peek.screen).toBe('thread')
+    expect(g.media).not.toHaveBeenCalled()
+    expect(g.sendVoice).not.toHaveBeenCalled()
+  })
+
+  it('a swipe on a picture is never taken as "send now", however the countdown started', async () => {
+    const g = await openWithPicture(chart())
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(g.peek.screen).toBe('media')
+    // Force the state the guard protects against: a countdown running while a picture is up.
+    const sendNow = vi.fn()
+    ;(g.peek as unknown as { hold: unknown }).hold = { sendNow, wait() {}, cancel() {}, pause() {}, resume() {} }
+    await g.input.swipe()
+    await g.input.swipeUp()
+    expect(sendNow).not.toHaveBeenCalled()
+    expect(g.peek.screen).toBe('media')
+    ;(g.peek as unknown as { hold: unknown }).hold = null
+  })
+
+  it('the same attachment id in another thread is downloaded for that thread, not served from the cache', async () => {
+    const g = setup()
+    g.chats.a = chart()
+    g.chats.b = chart() // same message id and attachment id, different thread
+    g.peek.decodeImage = fakeDecode
+    await g.start()
+    await g.openFromPhone('a')
+    await vi.advanceTimersByTimeAsync(400)
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    await g.input.doubleTap()
+    await g.openFromPhone('b')
+    await vi.advanceTimersByTimeAsync(400)
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(g.media).toHaveBeenCalledTimes(2)
+    expect(g.media.mock.calls.map(c => c[1])).toEqual(['a', 'b'])
+  })
+
+  it('re-pairing the machine empties the cache: the picture is downloaded again', async () => {
+    const g = await openWithPicture(chart())
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    await g.input.doubleTap()
+    const m1 = g.machines.m1 as unknown as { session: { accessToken: string } }
+    m1.session = { ...m1.session, accessToken: 'a-new-pairing' }
+    await g.emit()
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(g.peek.screen).toBe('media')
+    expect(g.media).toHaveBeenCalledTimes(2)
+  })
+
+  it('unpairing while a picture is up closes it', async () => {
+    const g = await openWithPicture(chart())
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    const machines = g.machines as Record<string, unknown>
+    delete machines.m1
+    await g.emit()
+    expect(g.peek.screen).not.toBe('media')
+  })
+
+  it('a stalled download gives up at the deadline, and a tap tries again', async () => {
+    const g = await openWithPicture(chart())
+    g.media.mockImplementationOnce(() => new Promise(() => {}))
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(g.peek.sent.get('body')).toContain('took too long')
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(g.media).toHaveBeenCalledTimes(2)
+    expect(g.pushed).toHaveBeenCalled()
+  })
+
+  it('going back aborts the download in flight', async () => {
+    const g = await openWithPicture(chart())
+    let signal: AbortSignal | undefined
+    g.media.mockImplementationOnce((_m, _t, _s, s) => { signal = s; return new Promise(() => {}) })
+    await g.input.tap()
+    expect(signal?.aborted).toBe(false)
+    await g.input.doubleTap()
+    expect(signal?.aborted).toBe(true)
+  })
+
+  it('tiles for a picture that is no longer showing stop going out', async () => {
+    const g = await openWithPicture(chart())
+    g.pushed.mockImplementation(() => new Promise(resolve => setTimeout(() => resolve(0), 1000)))
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(g.pushed).toHaveBeenCalledTimes(1) // the first of four tiles is going out
+    await g.input.doubleTap()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(g.peek.screen).toBe('thread')
+    expect(g.pushed).toHaveBeenCalledTimes(1)
+  })
+
+  it('a tile the glasses refuse clears the partial picture and shows an error; a tap redraws it', async () => {
+    const g = await openWithPicture(chart())
+    g.pushed.mockResolvedValueOnce(0).mockResolvedValueOnce(3) // 3 = sendFailed
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(g.pushed).toHaveBeenCalledTimes(2) // stops at the failure
+    expect(g.peek.sent.get('body')).toContain('did not take the picture')
+    expect(lastPage(g).imageObject).toBeUndefined() // the error page has no picture containers
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(g.media).toHaveBeenCalledTimes(1) // redrawn from the cached copy
+    expect(lastPage(g).imageObject?.length).toBe(4)
+    expect(g.pushed).toHaveBeenCalledTimes(6)
+  })
+
+  it('downloads from the paired server: signs with assets.createUrl, fetches that path on its origin only', async () => {
+    const g = await openWithPicture(chart())
+    const session = { origin: 'https://mac.tail.ts.net', accessToken: 'secret', expiresAt: Number.MAX_SAFE_INTEGER, scope: '' }
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => new Response(encodePng({ w: 4, h: 4, data: new Uint8Array(16) }) as BodyInit, { headers: { 'content-type': 'image/png' } }))
+    const net = { fetch, WebSocket: class {}, inEven: false } as unknown as Net
+    const m1 = g.machines.m1 as unknown as { media: (threadId: string, source: MediaSource, signal?: AbortSignal) => unknown }
+    m1.media = (threadId, source, signal) => fetchMedia(net, session, threadId, source, undefined, signal)
+    rpcCall.mockReset()
+    rpcCall.mockResolvedValueOnce({ relativeUrl: '/api/assets/tok.sig/chart.png' })
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(rpcCall).toHaveBeenCalledWith(net, session, 'assets.createUrl', { resource: expect.objectContaining({ _tag: 'attachment', attachmentId: 'att-1' }) })
+    expect(fetch.mock.calls.map(c => c[0])).toEqual(['https://mac.tail.ts.net/api/assets/tok.sig/chart.png'])
+    expect(JSON.stringify(fetch.mock.calls[0][1])).not.toContain('secret')
+    expect(lastPage(g).imageObject?.length).toBe(4)
+
+    // A signed link to anywhere else is not fetched, and the message never shows the link.
+    await g.input.doubleTap()
+    const g2 = await openWithPicture([reply('Other', [{ type: 'image', id: 'att-2', name: 'x.png', mimeType: 'image/png' }])])
+    const m2 = g2.machines.m1 as unknown as typeof m1
+    m2.media = (threadId, source, signal) => fetchMedia(net, session, threadId, source, undefined, signal)
+    rpcCall.mockResolvedValueOnce({ relativeUrl: '//evil.example/api/assets/LEAK/x.png' })
+    await g2.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(g2.peek.sent.get('body')).toContain(MEDIA_ERRORS.noLink)
+    expect(g2.peek.sent.get('body')).not.toContain('LEAK')
   })
 
   it('holding while looking at a picture does not start a recording', async () => {
