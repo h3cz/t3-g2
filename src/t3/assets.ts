@@ -62,10 +62,15 @@ function base64Bytes(base64: string, max: number): Uint8Array {
   return out
 }
 
+/** Stops a body that will not be read, so the connection does not keep downloading it. */
+function discard(response: Response) {
+  void response.body?.cancel().catch(() => {})
+}
+
 /** Reads a response body, giving up past `max` bytes so a huge file cannot exhaust the phone. */
 async function readCapped(response: Response, max: number, signal?: AbortSignal): Promise<Uint8Array> {
   const declared = Number(response.headers.get('content-length'))
-  if (declared > max) throw new Error(MEDIA_ERRORS.tooBig)
+  if (declared > max) { discard(response); throw new Error(MEDIA_ERRORS.tooBig) }
   if (!response.body) {
     const bytes = new Uint8Array(await response.arrayBuffer())
     if (bytes.length > max) throw new Error(MEDIA_ERRORS.tooBig)

@@ -130,4 +130,13 @@ describe('asking T3 for a picture', () => {
     await expect(pending).rejects.toThrow(MEDIA_ERRORS.failed)
     expect(cancelled).toBe(true)
   })
+
+  it('stops downloading a body it refuses for its declared size', async () => {
+    rpc.mockResolvedValue({ relativeUrl: '/api/assets/t/x.png' })
+    let cancelled = false
+    const body = new ReadableStream<Uint8Array>({ pull() { /* never ends */ }, cancel() { cancelled = true } })
+    const { net } = netWith(() => new Response(body, { headers: { 'content-length': '1000' } }))
+    await expect(fetchMedia(net, session, 't1', attachment, 20)).rejects.toThrow(MEDIA_ERRORS.tooBig)
+    await vi.waitFor(() => expect(cancelled).toBe(true))
+  })
 })
