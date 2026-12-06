@@ -1120,6 +1120,42 @@ describe('Snap & Ask: a phone photo plus a spoken question', () => {
     expect(g.sendVoice.mock.calls[0][3]).toBeUndefined()
   })
 
+  /** Holds the next screen render (the "opening camera" screen) until the returned function is called. */
+  const holdNextRender = (g: ReturnType<typeof setup>) => {
+    let release: () => void = () => {}
+    const target = g.controller as unknown as { refresh(): Promise<void> }
+    const original = target.refresh.bind(target)
+    vi.spyOn(target, 'refresh').mockImplementationOnce(() => new Promise<void>(resolve => { release = () => resolve(original()) }))
+    return () => release()
+  }
+
+  it('a cancel while the "opening camera" screen renders never opens the camera', async () => {
+    const g = setup()
+    await g.start()
+    await g.openFromPhone('a')
+    takePhoto.mockReset()
+    const release = holdNextRender(g)
+    await snap(g)
+    await g.input.doubleTap()
+    release()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(takePhoto).not.toHaveBeenCalled()
+  })
+
+  it('the capture deadline covers a render that never finishes, and the camera is not opened late', async () => {
+    const g = setup()
+    await g.start()
+    await g.openFromPhone('a')
+    takePhoto.mockReset()
+    const release = holdNextRender(g)
+    await snap(g)
+    await vi.advanceTimersByTimeAsync(SNAP_CAPTURE_MS)
+    expect(g.peek.notice).toBe('Camera took too long. Snap & Ask cancelled.')
+    release()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(takePhoto).not.toHaveBeenCalled()
+  })
+
   it('a reply with a photo hands the send a check that fails once the machine is re-paired mid-upload', async () => {
     const g = setup()
     await g.start()

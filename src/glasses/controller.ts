@@ -1624,13 +1624,16 @@ export class GlassesController {
     this.snapDest = dest
     const run = ++this.snapRun
     this.clearNotice()
-    await this.refresh()
-    // The host may never answer; the glasses must not stay locked on the camera.
+    // The host may never answer; the glasses must not stay locked on the camera. Armed before the "opening
+    // camera" screen renders, so a render that hangs is covered too.
     const deadline = setTimeout(() => {
       if (run !== this.snapRun) return
       this.abandonSnap()
       void this.showNotice('Camera took too long. Snap & Ask cancelled.', 3500)
     }, SNAP_CAPTURE_MS)
+    await this.refresh()
+    // Cancelled (double tap, unpair, exit, deadline) while the screen rendered: never open the camera.
+    if (run !== this.snapRun) return clearTimeout(deadline)
     let attachment: Attachment | null
     try {
       attachment = await takePhoto(this.bridge)
