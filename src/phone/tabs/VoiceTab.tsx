@@ -6,7 +6,7 @@ import { Textarea } from 'even-toolkit/web/textarea'
 import { SEND_DELAYS } from '../../audio/hold'
 import type { Fleet, FleetState } from '../../fleet'
 import { DEFAULT_QUICK_REPLIES, DEFAULT_SETTINGS, MAX_QUICK_REPLIES, MAX_QUICK_REPLY, REPLY_FIT, RUNTIME_MODES, type RuntimeMode } from '../../settings'
-import { SCRATCH } from '../../t3/launch'
+import { modelOffered, projectOn, SCRATCH } from '../../t3/launch'
 import type { ServerConfig } from '../../t3/serverConfig'
 import { Row, Section } from '../ui'
 
@@ -70,6 +70,11 @@ export function VoiceTab({ fleet, state }: { fleet: Fleet; state: FleetState }) 
     { value: SCRATCH, label: 'No project' },
     ...(machine?.projects() ?? []).map(p => ({ value: p.id, label: p.title })),
   ], [machine, state])
+  // Show what a new thread on this machine would actually use, as the glasses do: a project or model saved
+  // for another machine reads as No project / Default here. The saved choice is kept for when that machine
+  // is picked again.
+  const shownProject = projectOn(s.projectId, machine?.projects() ?? [])
+  const shownModel = s.model && modelOffered(s, config) !== false ? `${s.instanceId}\u0000${s.model}` : ''
   const modelOptions = useMemo(() => [
     { value: '', label: config?.defaultModel ? `Default (${config.defaultModel.model})` : 'Server default' },
     ...(config?.models ?? []).map(m => ({ value: `${m.instanceId}\u0000${m.slug}`, label: `${m.name} · ${m.provider}` })),
@@ -107,11 +112,11 @@ export function VoiceTab({ fleet, state }: { fleet: Fleet; state: FleetState }) 
             </Row>
           )}
           <Row label="Project">
-            <Select value={s.projectId} options={projectOptions} onValueChange={projectId => void fleet.updateSettings({ projectId })} />
+            <Select value={shownProject} options={projectOptions} onValueChange={projectId => void fleet.updateSettings({ projectId })} />
           </Row>
           <Row label="Model" hint={configError ? `Couldn't load models: ${configError}` : undefined}>
             <Select
-              value={s.model ? `${s.instanceId}\u0000${s.model}` : ''}
+              value={shownModel}
               options={modelOptions}
               disabled={!config}
               onValueChange={value => {

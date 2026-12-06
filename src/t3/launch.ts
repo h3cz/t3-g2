@@ -39,6 +39,22 @@ async function resolveProject(net: Net, session: Session, projectId: string): Pr
   return (await rpc<{ projectId: string }>(net, session, 'projects.ensureScratch', {})).projectId
 }
 
+/**
+ * The project a new thread on this machine starts in. A project belongs to one machine: on a machine
+ * that does not have the saved one, the thread starts with no project. While the machine's project
+ * list is still empty (not loaded yet), the saved project is kept.
+ */
+export function projectOn(projectId: string, projects: ReadonlyArray<{ id: string }>): string {
+  if (projectId === SCRATCH || !projects.length) return projectId
+  return projects.some(p => p.id === projectId) ? projectId : SCRATCH
+}
+
+/** Whether this machine offers the saved model. Unknown (null) when its model list is not known. */
+export function modelOffered(settings: Pick<NewThreadSettings, 'instanceId' | 'model'>, config: ServerConfig | null): boolean | null {
+  if (!config) return null
+  return config.models.some(m => m.instanceId === settings.instanceId && m.slug === settings.model)
+}
+
 export function pickModel(settings: NewThreadSettings, config: ServerConfig | null) {
   if (settings.instanceId && settings.model) return { instanceId: settings.instanceId, model: settings.model }
   if (config?.defaultModel) return config.defaultModel
