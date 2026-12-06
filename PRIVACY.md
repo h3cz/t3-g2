@@ -24,6 +24,8 @@ A recording is uploaded as a WAV file only to the T3 server you are talking to, 
 
 A photo is taken only when you pick Snap & Ask on the glasses and take it on your phone. It is shrunk on the phone (at most 1600 px on its longest side, JPEG) and kept in memory only until it is sent, together with the voice question you record next, to the paired T3 server of the thread you took it on (or the machine you are starting a new thread on). Cancelling or discarding the question, recording silence, or leaving that thread discards the photo; nothing is uploaded. Photos are never saved on the phone by this app or sent anywhere else. In demo mode nothing is uploaded at all.
 
+Uploads ask the network layer to refuse redirects. Inside the Even app, requests go through the app's own native fetch, and whether it follows a redirect before the page sees the response cannot be verified from the web page. What this app can check, it does: any upload response that is redirected, opaque, a 3xx, or from a different origin than the paired server is treated as a failure, and nothing more is sent.
+
 ## Stored on your phone
 
 - The address of each paired server and its access token (issued by your server when you pair, revocable there at any time with `t3 auth session revoke`).
