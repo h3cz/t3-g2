@@ -16,6 +16,8 @@ export interface FakeGlasses {
   storage: Record<string, string>
   /** Image containers in the last page layout. */
   imageContainers: { containerID?: number; width?: number; height?: number; xPosition?: number; yPosition?: number }[]
+  /** The glasses' own menu (tap, then hold) in the last page layout: item names. */
+  menu: string[]
   /** Every picture pushed to the glasses: container, PNG size, and the PNG's own width and height. */
   images: { containerID?: number; bytes: number; width: number; height: number }[]
 }
@@ -31,11 +33,12 @@ declare global {
 /** Runs in the browser before any page script. Must be self-contained (it is serialized). */
 export function installFakeBridge() {
   type TextObject = { containerID?: number; containerName?: string; content?: string }
-  const g: FakeGlasses = { calls: [], text: {}, names: {}, storage: {}, imageContainers: [], images: [] }
+  const g: FakeGlasses = { calls: [], text: {}, names: {}, storage: {}, imageContainers: [], images: [], menu: [] }
   window.__glasses = g
   const keyOf = (id: number | undefined, name?: string) => name ?? g.names[id ?? -1] ?? String(id)
-  const layout = (data: { textObject?: TextObject[]; imageObject?: FakeGlasses['imageContainers'] }) => {
+  const layout = (data: { textObject?: TextObject[]; imageObject?: FakeGlasses['imageContainers']; menuObject?: { menuItems?: { itemName?: string }[] } }) => {
     g.imageContainers = data?.imageObject ?? []
+    g.menu = (data?.menuObject?.menuItems ?? []).map(i => i.itemName ?? '')
     g.text = {}
     g.names = {}
     for (const t of data?.textObject ?? []) {
