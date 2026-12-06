@@ -67,11 +67,11 @@ test('Snap & Ask sends the downscaled photo and the voice WAV together to the th
   await glasses.expectText('status', '📷 photo +')
 })
 
-test('with no camera (as in the simulator) the glasses say so and nothing is recorded or sent', async ({ page, glasses, t3 }) => {
+test('when the camera returns nothing (as in the simulator) the glasses say so and nothing is recorded or sent', async ({ page, glasses, t3 }) => {
   await openAlphaThread(page, glasses)
   await page.evaluate(() => { window.__glasses.camera = 'none' })
   await glasses.menu(MENU_SNAP)
-  await glasses.expectText('status', 'Camera unavailable on this phone.')
+  await glasses.expectText('status', 'No photo returned.')
   await glasses.speak()
   await glasses.tap()
   await page.waitForTimeout(500)

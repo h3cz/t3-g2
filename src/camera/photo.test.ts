@@ -42,14 +42,12 @@ describe('capturePhoto', () => {
     const photo = await capturePhoto({ captureImageFromCamera: async () => asset('data:image/png;base64,AAEC', 'image/png') })
     expect(photo?.bytes).toEqual(new Uint8Array([0, 1, 2]))
   })
-  /** A clock that has moved on by `ms` each time the camera call returns. */
-  const after = (ms: number) => { let t = 0; return () => (t += ms) }
-  it('is null when the user backs out of the camera', async () => {
-    expect(await capturePhoto({ captureImageFromCamera: async () => null }, after(5000))).toBeNull()
-    expect(await capturePhoto({ captureImageFromCamera: async () => asset('') }, after(5000))).toBeNull()
+  it('is null when the camera returns nothing: backed out, or no camera behind the call', async () => {
+    expect(await capturePhoto({ captureImageFromCamera: async () => null })).toBeNull()
+    expect(await capturePhoto({ captureImageFromCamera: async () => asset('') })).toBeNull()
   })
-  it('an empty answer with no time for a person to act means there is no camera', async () => {
-    await expect(capturePhoto({ captureImageFromCamera: async () => null }, after(10))).rejects.toBeInstanceOf(CameraUnavailableError)
+  it('an instant empty answer is not taken to mean there is no camera', async () => {
+    expect(await capturePhoto({ captureImageFromCamera: async () => null })).toBeNull()
   })
   it('without a camera (simulator, old Even app) it says so', async () => {
     await expect(capturePhoto({})).rejects.toBeInstanceOf(CameraUnavailableError)
@@ -107,7 +105,7 @@ describe('decoding is bounded and done once', () => {
   it('refuses an oversized base64 photo from the camera before decoding it', async () => {
     const big = 'A'.repeat(4 * 1000) // 3000 bytes once decoded
     const atob = vi.spyOn(globalThis, 'atob')
-    await expect(capturePhoto({ captureImageFromCamera: async () => asset(big) }, () => 0, 2999)).rejects.toBeInstanceOf(PhotoTooLargeError)
+    await expect(capturePhoto({ captureImageFromCamera: async () => asset(big) }, 2999)).rejects.toBeInstanceOf(PhotoTooLargeError)
     expect(atob).not.toHaveBeenCalled()
     atob.mockRestore()
   })
@@ -141,7 +139,6 @@ describe('takePhoto', () => {
     expect(photo).toEqual({ name: 'photo-2026-12-05T10-00-00-000Z.jpg', mimeType: 'image/jpeg', bytes: new Uint8Array(3) })
   })
   it('is null when no photo was taken', async () => {
-    let t = 0
-    expect(await takePhoto({ captureImageFromCamera: async () => null }, codec(10, 10, () => 3), new Date(), () => (t += 5000))).toBeNull()
+    expect(await takePhoto({ captureImageFromCamera: async () => null }, codec(10, 10, () => 3), new Date())).toBeNull()
   })
 })

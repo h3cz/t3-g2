@@ -8,7 +8,7 @@ import type { ServerConfig } from '../t3/serverConfig'
 import type { PinnedThread, ThreadMessage } from '../t3/types'
 import { emptyLive, type ThreadLive } from '../t3/activity'
 import type { MediaSource } from './media'
-import { GlassesController } from './controller'
+import { GlassesController, SNAP_CAPTURE_MS } from './controller'
 import { encodePng } from './raster'
 import { fetchMedia, MEDIA_ERRORS } from '../t3/assets'
 import { CameraUnavailableError } from '../camera/photo'
@@ -150,7 +150,7 @@ function setup(sendDelay = 3) {
     audio: () => send({ audioEvent: { audioPcm: speech() } } as EvenHubEvent),
   }
   return {
-    controller, peek, threads, sendVoice, launch, input, state, configs, chats, media, pushed, pages, machines,
+    controller, peek, threads, sendVoice, launch, input, send, state, configs, chats, media, pushed, pages, machines,
     /** The fleet announces a change (a pairing added, replaced or removed). */
     emit: () => { subscriber(state); return vi.advanceTimersByTimeAsync(0) },
     /** Pairs the second machine too, so the compose screen offers a machine picker. */
@@ -1048,7 +1048,7 @@ describe('Snap & Ask: a phone photo plus a spoken question', () => {
     await g.start()
     await g.openFromPhone('a')
     await snap(g, null)
-    expect(g.peek.notice).toBe('No photo taken.')
+    expect(g.peek.notice).toBe('No photo returned.')
     await g.input.audio()
     await vi.advanceTimersByTimeAsync(5000)
     expect(g.sendVoice).not.toHaveBeenCalled()
@@ -1085,6 +1085,64 @@ describe('Snap & Ask: a phone photo plus a spoken question', () => {
     await g.input.tap()
     await vi.advanceTimersByTimeAsync(5000)
     expect(g.sendVoice).not.toHaveBeenCalled()
+  })
+
+  it('a camera that never answers is given up on after the deadline, and the glasses are usable again', async () => {
+    const g = setup()
+    await g.start()
+    await g.openFromPhone('a')
+    let release: (value: unknown) => void = () => {}
+    await snap(g, new Promise(resolve => { release = resolve }))
+    await vi.advanceTimersByTimeAsync(SNAP_CAPTURE_MS)
+    expect(g.peek.notice).toBe('Camera took too long. Snap & Ask cancelled.')
+    release(photo) // too late: ignored
+    await vi.advanceTimersByTimeAsync(0)
+    await g.record()
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(g.sendVoice).toHaveBeenCalledTimes(1)
+    expect(g.sendVoice.mock.calls[0][3]).toBeUndefined()
+  })
+
+  it('the app exiting abandons the open camera, so a late photo is ignored and nothing stays locked', async () => {
+    const g = setup()
+    await g.start()
+    await g.openFromPhone('a')
+    let release: (value: unknown) => void = () => {}
+    await snap(g, new Promise(resolve => { release = resolve }))
+    await g.send({ sysEvent: { eventType: T.SYSTEM_EXIT_EVENT } } as EvenHubEvent)
+    release(photo)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(g.peek.statusRow(false).text).not.toContain('take the photo')
+    await g.record()
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(g.sendVoice).toHaveBeenCalledTimes(1)
+    expect(g.sendVoice.mock.calls[0][3]).toBeUndefined()
+  })
+
+  it('unpairing the machine while its camera is open cancels the Snap & Ask', async () => {
+    const g = setup()
+    await g.start()
+    await g.openFromPhone('a')
+    let release: (value: unknown) => void = () => {}
+    await snap(g, new Promise(resolve => { release = resolve }))
+    delete (g.machines as Record<string, unknown>).m1
+    await g.emit()
+    expect(g.peek.notice).toBe('Snap & Ask cancelled: its machine was removed.')
+    release(photo)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(g.peek.statusRow(false).text).not.toMatch(/REC|take the photo/)
+  })
+
+  it('unpairing the machine drops a Snap & Ask recording in progress', async () => {
+    const g = setup()
+    await g.start()
+    await g.openFromPhone('a')
+    await snap(g)
+    await g.input.audio()
+    delete (g.machines as Record<string, unknown>).m1
+    await g.emit()
+    expect(g.peek.notice).toBe('Photo and question discarded: its machine was removed.')
+    expect(g.peek.statusRow(false).text).not.toMatch(/REC/)
   })
 
   /** The phone pairs the machine again: same machine id, a new session. */
@@ -1144,6 +1202,19 @@ describe('Snap & Ask: a phone photo plus a spoken question', () => {
     await g.input.tap()
     delete (g.machines as Record<string, unknown>).m1
     await vi.advanceTimersByTimeAsync(3000)
+    expect(g.sendVoice).not.toHaveBeenCalled()
+  })
+
+  it('unpairing the machine cancels a voice send waiting out its grace period', async () => {
+    const g = setup()
+    await g.start()
+    await g.openFromPhone('a')
+    await g.record()
+    expect(g.peek.hold).not.toBeNull()
+    delete (g.machines as Record<string, unknown>).m1
+    await g.emit()
+    expect(g.peek.hold).toBeNull()
+    await vi.advanceTimersByTimeAsync(5000)
     expect(g.sendVoice).not.toHaveBeenCalled()
   })
 

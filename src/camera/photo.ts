@@ -41,28 +41,20 @@ export class CameraUnavailableError extends Error {
 export interface CameraBridge { captureImageFromCamera?: () => Promise<AppImageAsset | null> }
 
 /**
- * An empty answer faster than this did not come from a person: nobody opens the camera and backs out
- * that quickly. It is a host with no camera behind the call (the simulator answers at once with nothing).
+ * Takes a photo with the phone's camera through the Even app. Null when the camera returned nothing: the
+ * user backed out, or the host has no camera behind the call (the simulator answers at once with nothing).
+ * The two cannot be told apart from here, so neither is guessed at. Throws CameraUnavailableError when
+ * there is no camera to ask.
  */
-export const INSTANT_EMPTY_MS = 800
-
-/**
- * Takes a photo with the phone's camera through the Even app. Null when the user backed out of the
- * camera without taking one. Throws CameraUnavailableError when there is no camera to ask.
- */
-export async function capturePhoto(bridge: CameraBridge, now: () => number = Date.now, maxInputBytes = PHOTO_MAX_INPUT_BYTES): Promise<{ bytes: Uint8Array; mimeType: string } | null> {
+export async function capturePhoto(bridge: CameraBridge, maxInputBytes = PHOTO_MAX_INPUT_BYTES): Promise<{ bytes: Uint8Array; mimeType: string } | null> {
   if (typeof bridge.captureImageFromCamera !== 'function') throw new CameraUnavailableError()
-  const asked = now()
   let asset: AppImageAsset | null
   try {
     asset = await bridge.captureImageFromCamera()
   } catch (error) {
     throw new CameraUnavailableError(error)
   }
-  if (!asset?.base64) {
-    if (now() - asked < INSTANT_EMPTY_MS) throw new CameraUnavailableError()
-    return null
-  }
+  if (!asset?.base64) return null
   const text = asset.base64.replace(/^data:[^,]*,/, '')
   // Bounded before decoding: base64 is 4 characters for every 3 bytes.
   if (Math.floor(text.length * 3 / 4) > maxInputBytes) throw new PhotoTooLargeError()
@@ -172,8 +164,8 @@ export async function compressPhoto(
 }
 
 /** Captures, then compresses: what Snap & Ask attaches. */
-export async function takePhoto(bridge: CameraBridge, codec: PhotoCodec = canvasCodec, now = new Date(), clock: () => number = Date.now): Promise<Attachment | null> {
-  const raw = await capturePhoto(bridge, clock)
+export async function takePhoto(bridge: CameraBridge, codec: PhotoCodec = canvasCodec, now = new Date()): Promise<Attachment | null> {
+  const raw = await capturePhoto(bridge)
   if (!raw) return null
   const bytes = await compressPhoto(raw, codec)
   return { name: `photo-${now.toISOString().replace(/[:.]/g, '-')}.jpg`, mimeType: 'image/jpeg', bytes }

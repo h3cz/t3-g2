@@ -117,6 +117,8 @@ const keyOf = (t: { machineId: string; id: string }) => `${t.machineId}:${t.id}`
  * alone cannot tell the photo's destination from a different session on the same or another server.
  */
 interface SnapDestination { screen: string; machineId: string; pairing: string }
+/** How long the phone's camera may stay open for Snap & Ask before the glasses give up on it. */
+export const SNAP_CAPTURE_MS = 30_000
 const pairingOf = (machine: Machine) => `${machine.session.origin}\n${machine.session.accessToken}`
 
 /**
@@ -177,8 +179,10 @@ export class GlassesController {
   private photo: { attachment: Attachment; dest: SnapDestination } | null = null
   /** The phone's camera is open for Snap & Ask. */
   private snapping = false
-  /** Bumped when a Snap & Ask is abandoned (double tap), so a photo arriving later is ignored. */
+  /** Bumped when a Snap & Ask is abandoned (double tap, deadline, exit, unpair), so a photo arriving later is ignored. */
   private snapRun = 0
+  /** Where the photo the camera is taking now is for. */
+  private snapDest: SnapDestination | null = null
   /** When the last voice send was cancelled, so the menu's Cancel arriving after the hold stays quiet. */
   private cancelledAt = 0
   private notice = ''
@@ -270,6 +274,7 @@ export class GlassesController {
 
   private async onFleet(state: FleetState) {
     if (state.phase === 'loading') return this.showMessage('T3 Code', 'Connecting...')
+    this.dropOrphanedSends()
     this.checkMediaPairings(state)
     if (state.phase === 'unpaired') {
       this.closeThreadStream()
@@ -1616,20 +1621,31 @@ export class GlassesController {
     const dest = this.snapDestination()
     if (!dest || this.snapping || this.hold || this.recorder.busy || this.sending || this.queued) return
     this.snapping = true
+    this.snapDest = dest
     const run = ++this.snapRun
     this.clearNotice()
     await this.refresh()
+    // The host may never answer; the glasses must not stay locked on the camera.
+    const deadline = setTimeout(() => {
+      if (run !== this.snapRun) return
+      this.abandonSnap()
+      void this.showNotice('Camera took too long. Snap & Ask cancelled.', 3500)
+    }, SNAP_CAPTURE_MS)
     let attachment: Attachment | null
     try {
       attachment = await takePhoto(this.bridge)
     } catch (error) {
+      clearTimeout(deadline)
       if (run !== this.snapRun) return
       this.snapping = false
+      this.snapDest = null
       return this.showNotice(error instanceof CameraUnavailableError ? 'Camera unavailable on this phone.' : error, 5000)
     }
-    if (run !== this.snapRun) return // abandoned on the glasses meanwhile
+    clearTimeout(deadline)
+    if (run !== this.snapRun) return // abandoned meanwhile
     this.snapping = false
-    if (!attachment) return this.showNotice('No photo taken.', 2500)
+    this.snapDest = null
+    if (!attachment) return this.showNotice('No photo returned.', 2500)
     // The phone's camera took a while: the glasses may have moved on, or the phone changed or re-paired the
     // machine. The photo is only for where it was taken.
     if (this.snapOrigin() !== dest.screen) return this.showNotice('Photo discarded: you left that screen.', 3500)
@@ -1637,6 +1653,30 @@ export class GlassesController {
     this.photo = { attachment, dest }
     await this.startHandsFree()
     if (!this.recorder.busy) this.photo = null // the mic did not open; startRecording said why
+  }
+
+  /** Gives up on the photo the camera is taking: whatever it returns later is ignored. */
+  private abandonSnap() {
+    this.snapRun++
+    this.snapping = false
+    this.snapDest = null
+  }
+
+  /**
+   * After the fleet changes: a Snap & Ask, its recording, or a voice send waiting out its grace period
+   * whose machine was removed (or, for a photo, paired again) is dropped rather than left pending.
+   */
+  private dropOrphanedSends() {
+    if (this.snapping && this.snapDest && !this.pairingHolds(this.snapDest)) {
+      this.abandonSnap()
+      void this.showNotice('Snap & Ask cancelled: its machine was removed.', 3500)
+    }
+    const queued = this.queued
+    const queuedMachine = !queued ? undefined : queued.kind === 'page' ? queued.page.machineId : queued.machineId
+    const queuedGone = !!queuedMachine && !this.fleet.machine(queuedMachine)
+    const photoGone = !!this.photo && !this.pairingHolds(this.photo.dest)
+    if (this.hold && (queuedGone || photoGone)) this.hold.cancel()
+    else if (photoGone && this.recorder.busy) void this.cancelRecording('Photo and question discarded: its machine was removed.')
   }
 
   private async startHandsFree() {
@@ -1875,8 +1915,10 @@ export class GlassesController {
     const list = typeOf(event.listEvent)
     const any = (type: EventType) => sys === type || text === type || list === type
 
+    // The app is closing: nothing pending may go out later, and nothing may stay locked.
     if (any(T.SYSTEM_EXIT_EVENT) || any(T.ABNORMAL_EXIT_EVENT)) {
       this.hold?.cancel()
+      if (this.snapping) this.abandonSnap()
       void this.cancelRecording()
       return
     }
@@ -1945,7 +1987,7 @@ export class GlassesController {
 
     // The phone's camera is open: a double tap gives up on it (the host may never answer).
     if (this.snapping) {
-      if (any(T.DOUBLE_CLICK_EVENT)) { this.snapRun++; this.snapping = false; void this.showNotice('Snap & Ask cancelled.', 2500) }
+      if (any(T.DOUBLE_CLICK_EVENT)) { this.abandonSnap(); void this.showNotice('Snap & Ask cancelled.', 2500) }
       return
     }
     if (any(T.DOUBLE_CLICK_EVENT)) {
