@@ -8,7 +8,7 @@ import type { DiagStep } from '../../t3/diagnose'
 import { Diagnostics, PairForm, Section } from '../ui'
 
 /** The command that makes a pairing code with every scope the app can use. Only the first two are needed. */
-export const PAIR_COMMAND = 't3 auth pairing create --scope orchestration:read --scope orchestration:operate --scope diagnostics:read --scope providers:manage'
+export const PAIR_COMMAND = 't3 auth pairing create --scope orchestration:read --scope orchestration:operate --scope filesystem:read --scope diagnostics:read --scope providers:manage'
 
 /** Paired machines, ones found nearby, and adding more. */
 export function MachinesTab({ fleet, state }: { fleet: Fleet; state: FleetState }) {
@@ -33,7 +33,7 @@ export function MachinesTab({ fleet, state }: { fleet: Fleet; state: FleetState 
     <>
       <Section
         label="Machines"
-        note={<>Get a pairing code on the machine running T3: <code className="font-mono">{PAIR_COMMAND}</code>. Only the first two scopes are needed; <code className="font-mono">diagnostics:read</code> adds spend and <code className="font-mono">providers:manage</code> lets you use reset credits.{state.machines.length > 0 && ' Swipe a machine left to remove it.'}</>}
+        note={<>Get a pairing code on the machine running T3: <code className="font-mono">{PAIR_COMMAND}</code>. Only the first two scopes are needed; <code className="font-mono">filesystem:read</code> shows pictures agents save as files, <code className="font-mono">diagnostics:read</code> adds spend and <code className="font-mono">providers:manage</code> lets you use reset credits.{state.machines.length > 0 && ' Swipe a machine left to remove it.'}</>}
       >
         {state.machines.map(m => (
           <div key={m.id}>

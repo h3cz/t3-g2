@@ -29,6 +29,20 @@ describe('finding pictures in a reply', () => {
     expect(found.map(f => f.name)).toEqual(['Login page', 'x#.png', 'dot'])
   })
 
+  it('keeps Windows backslash paths exactly as written, including a `\.` that markdown would treat as an escape', () => {
+    // The two paths from a real reply on a Windows machine; the second sits in the thread's own folder.
+    const text = '![Home lab diagram](C:\\Users\\jrlop\\Pictures\\homelab\\homelab-diagram.png)\n' +
+      '![Home lab diagram](C:\\Users\\jrlop\\.t3\\scratch\\2026-11-13-can-you-check-my-network-6c710709\\homelab-diagram.png)\n' +
+      '![](<C:\\My Shots\\a b.png>) ![](out\\chart.png) ![](\\\\nas\\share\\x.png)'
+    expect(mediaOf(msg(text)).map(f => [f.kind, f.name, f.source])).toEqual([
+      ['image', 'Home lab diagram', { type: 'path', path: 'C:\\Users\\jrlop\\Pictures\\homelab\\homelab-diagram.png' }],
+      ['image', 'Home lab diagram', { type: 'path', path: 'C:\\Users\\jrlop\\.t3\\scratch\\2026-11-13-can-you-check-my-network-6c710709\\homelab-diagram.png' }],
+      ['image', 'a b.png', { type: 'path', path: 'C:\\My Shots\\a b.png' }],
+      ['image', 'chart.png', { type: 'path', path: 'out\\chart.png' }],
+      ['external', 'image', { type: 'external' }],
+    ])
+  })
+
   it('marks images on other hosts as external, so they are never fetched', () => {
     for (const target of ['https://cdn.example/a.png', 'http://192.168.1.2/a.png', 'ftp://x/a.png', 'javascript:alert(1)']) {
       expect(mediaOf(msg(`![a](${target})`))[0]).toMatchObject({ kind: 'external', source: { type: 'external' } })

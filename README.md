@@ -68,9 +68,9 @@ The app's page in the Even Realities app holds everything the glasses don't, in 
    Live updates need a secure WebSocket, so use the `https://<machine>.<tailnet>.ts.net` address rather than a `100.x` IP.
 2. Make a pairing code on that machine:
    ```sh
-   t3 auth pairing create --scope orchestration:read --scope orchestration:operate --scope diagnostics:read --scope providers:manage
+   t3 auth pairing create --scope orchestration:read --scope orchestration:operate --scope filesystem:read --scope diagnostics:read --scope providers:manage
    ```
-   Leave out `orchestration:operate` for a watch-only pairing (no sending, answering, task control). `diagnostics:read` adds spend and tokens to the Usage page; `providers:manage` lets you spend reset credits from the glasses. Both are optional.
+   Leave out `orchestration:operate` for a watch-only pairing (no sending, answering, task control). `filesystem:read` lets the glasses show pictures and HTML an agent saved as a file and linked in a reply (`![chart](C:\path\chart.png)`); without it only attached pictures open. `diagnostics:read` adds spend and tokens to the Usage page; `providers:manage` lets you spend reset credits from the glasses. These three are optional.
 3. Open T3 Code G2 in the Even Realities app, enter the address and code. Pair more machines the same way; their pinned threads are merged.
 
 Voice messages are transcribed by the agent on the machine running the thread, so that machine needs speech-to-text, for example [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (`brew install whisper-cpp`) with a model in `~/.cache/whisper-models`. The instructions sent with each voice message can be edited on the phone; a note on how many lines of reply fit the screen (fewer when comfortable, more when compact) is added automatically.
