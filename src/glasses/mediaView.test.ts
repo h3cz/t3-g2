@@ -199,8 +199,9 @@ describe('MediaLoader aborts', () => {
       running++
       most = Math.max(most, running)
       if (signal) signals.push(signal)
-      // Stops a little after its abort, the way a real decoder winds down.
-      return new Promise<never>((_, reject) => signal?.addEventListener('abort', () => setTimeout(() => { running--; reject(signal.reason) }, 50), { once: true }))
+      // Winds down well after its abort (longer than the post-abort settle delay), so the next decode
+      // only avoids overlapping because the loader waits for this one to finish.
+      return new Promise<never>((_, reject) => signal?.addEventListener('abort', () => setTimeout(() => { running--; reject(signal.reason) }, SETTLE_MS * 2), { once: true }))
     })
     const fast = vi.fn(async (bytes: Uint8Array, mime: string, box: { w: number; h: number }) => { running++; most = Math.max(most, running); running--; return decode(bytes, mime, box) })
     const decoder = vi.fn((b: Uint8Array, m: string, box: { w: number; h: number }, signal?: AbortSignal) => decoder.mock.calls.length === 1 ? slow(b, m, box, signal) : fast(b, m, box))
