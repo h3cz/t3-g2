@@ -815,6 +815,34 @@ describe('pictures in a thread', () => {
     expect(g.peek.screen).not.toBe('media')
   })
 
+  it('pairing or unpairing another machine leaves the picture loading', async () => {
+    const g = await openWithPicture(chart())
+    let signal: AbortSignal | undefined
+    let release: (() => void) | undefined
+    g.media.mockImplementationOnce((_m, _t, _s, s) => { signal = s; return new Promise(resolve => { release = () => resolve({ bytes: encodePng({ w: 4, h: 4, data: new Uint8Array(16) }), mimeType: 'image/png' }) }) })
+    await g.input.tap()
+    g.pairSecond()
+    await g.emit()
+    g.state.machines = g.state.machines.filter(m => m.id !== 'm2')
+    await g.emit()
+    expect(signal?.aborted).toBe(false)
+    expect(g.peek.screen).toBe('media')
+    release?.()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(g.pushed).toHaveBeenCalled()
+  })
+
+  it('unpairing the machine a picture is from closes it with a notice', async () => {
+    const g = await openWithPicture(chart())
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    const machines = g.machines as Record<string, unknown>
+    delete machines.m1
+    await g.emit()
+    expect(g.peek.screen).not.toBe('media')
+    expect(g.peek.notice).toMatch(/unpaired/i)
+  })
+
   it('a stalled download gives up at the deadline, and a tap tries again', async () => {
     const g = await openWithPicture(chart())
     g.media.mockImplementationOnce(() => new Promise(() => {}))

@@ -254,6 +254,13 @@ export class MediaLoader {
     this.last = null
   }
 
+  /** Forgets only what belongs under `prefix` (one pairing's keys): its cached, waiting and running loads. */
+  forget(prefix: string) {
+    if (this.last?.key.startsWith(prefix)) this.last = null
+    if (this.next?.media.key.startsWith(prefix)) this.next = null
+    if (this.active?.key.startsWith(prefix)) this.active.controller.abort(new Dropped())
+  }
+
   private async load(media: Media, signal: AbortSignal): Promise<Shown> {
     // Raced against the signal so a download or decode that ignores it still cannot hold the queue.
     const aborted = new Promise<never>((_, reject) => {

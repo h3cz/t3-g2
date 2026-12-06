@@ -1062,17 +1062,21 @@ export class GlassesController {
     return `${machineId}@${origin}#${token}`
   }
 
-  /** The pairings the media cache was last checked against; a change (unpair, re-pair) empties it. */
-  private mediaPairings = ''
+  /** The pairings the media cache was last checked against; one that goes (unpair, re-pair) is forgotten. */
+  private mediaPairings = new Set<string>()
 
   private checkMediaPairings(state: FleetState) {
-    const now = state.machines.map(m => this.pairingOf(m.id) ?? '').sort().join(',')
-    if (now === this.mediaPairings) return
+    const now = new Set(state.machines.map(m => this.pairingOf(m.id)).filter((p): p is string => p !== null))
+    // Only the pairings that went: another machine coming or going leaves this one's pictures alone.
+    for (const gone of this.mediaPairings) if (!now.has(gone)) this.loader.forget(`${gone}|`)
     this.mediaPairings = now
-    this.loader.clear()
     if (this.viewer && this.pairingOf(this.viewer.machineId) !== this.viewer.pairing) {
+      this.loader.forget(`${this.viewer.pairing}|`)
       this.viewer = null
-      if (this.screen === 'media') this.screen = this.current ? 'thread' : 'list'
+      if (this.screen === 'media') {
+        this.screen = this.current ? 'thread' : 'list'
+        void this.showNotice('That machine was unpaired; the picture was closed.')
+      }
     }
   }
 
