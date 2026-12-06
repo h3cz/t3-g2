@@ -84,8 +84,26 @@ export function uploadUrl(origin: string, relativeUrl: string): string {
   return target.toString()
 }
 
+/**
+ * Uploads go to the paired origin and nowhere else, redirects included: a 307/308 would re-send the photo
+ * or recording to wherever the server points. The browser transport honours `redirect: 'error'`. Inside the
+ * Even app, `fetch` is the host web view's native shim, whose redirect handling this page cannot see or
+ * configure, so the response is also checked: anything redirected, opaque, 3xx, or reporting a final URL
+ * off the paired origin fails the upload. (A shim that reports no final URL at all can only be held to
+ * `redirected`; that is the most this side can verify.)
+ */
 export async function uploadAttachment(net: Net, session: Session, relativeUrl: string, bytes: Uint8Array): Promise<void> {
-  const response = await net.fetch(uploadUrl(session.origin, relativeUrl), { method: 'POST', body: bytes as BodyInit })
+  const url = uploadUrl(session.origin, relativeUrl)
+  let response: Response
+  try {
+    response = await net.fetch(url, { method: 'POST', body: bytes as BodyInit, redirect: 'error' })
+  } catch (error) {
+    throw new Error('Upload failed: the server could not be reached or tried to redirect it.', { cause: error })
+  }
+  const offOrigin = !!response.url && new URL(response.url).origin !== new URL(session.origin).origin
+  if (response.redirected || response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400) || offOrigin) {
+    throw new Error('Upload refused: the server redirected it.')
+  }
   if (!response.ok) throw new Error(`Upload failed (${response.status}).`)
 }
 
