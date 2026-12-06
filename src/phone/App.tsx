@@ -35,6 +35,7 @@ function useFleet(fleet: Fleet): FleetState {
 
 export function App({ fleet }: { fleet: Fleet }) {
   const state = useFleet(fleet)
+  const prompt = useSyncExternalStore(listener => fleet.subscribePrompt(listener), () => fleet.phonePrompt)
   useScrollFocusedIntoView()
 
   const paired = state.machines.length > 0
@@ -88,6 +89,7 @@ export function App({ fleet }: { fleet: Fleet }) {
         {toast && (
           <div role="status" className={`fixed inset-x-3 bottom-4 z-50 mx-auto max-w-xl px-4 py-3 text-[15px] shadow-lg ${toast.ok ? 'bg-accent text-text-highlight' : 'bg-negative text-text-highlight'}`}>{toast.text}</div>
         )}
+        {prompt && <p role="status" data-testid="phone-prompt" className="mt-4 bg-accent px-4 py-3 text-[15px] text-text-highlight">{prompt}</p>}
         {state.notice && <p className="mt-4 bg-negative-alpha px-4 py-3 text-[13px] text-negative">{state.notice}</p>}
 
         {tab === 'threads' && <ThreadsTab fleet={fleet} state={state} onToast={setToast} />}

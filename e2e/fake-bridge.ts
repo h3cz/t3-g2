@@ -23,8 +23,14 @@ export interface FakeGlasses {
   /**
    * The phone camera behind `captureImageFromCamera`: 'photo' answers with a 2400 x 1800 JPEG (bigger
    * than the app sends, so the downscale shows), 'none' answers at once with nothing, like the simulator.
+   * 'shutter' behaves like the Even app on a real phone: the camera stays open, and the call answers only
+   * once the test calls `shutter` (the user pressed the shutter and confirmed, or backed out).
    */
-  camera: 'photo' | 'none'
+  camera: 'photo' | 'none' | 'shutter'
+  /** With camera 'shutter': answers the open camera with a photo, or with nothing (backed out). */
+  shutter: (result: 'photo' | 'none') => void
+  /** Whether a camera call is waiting on the shutter. */
+  cameraOpen: boolean
   /** How long each picture takes to reach the glasses, like BLE (about a second on hardware). */
   imageDelayMs: number
   /**
@@ -45,7 +51,12 @@ declare global {
 /** Runs in the browser before any page script. Must be self-contained (it is serialized). */
 export function installFakeBridge() {
   type TextObject = { containerID?: number; containerName?: string; content?: string }
-  const g: FakeGlasses = { calls: [], text: {}, names: {}, storage: {}, imageContainers: [], images: [], menu: [], camera: 'photo', imageDelayMs: 0, refuseSwap: false }
+  let pressShutter: ((result: 'photo' | 'none') => void) | null = null
+  const g: FakeGlasses = {
+    calls: [], text: {}, names: {}, storage: {}, imageContainers: [], images: [], menu: [], camera: 'photo', cameraOpen: false,
+    imageDelayMs: 0, refuseSwap: false,
+    shutter(result) { const press = pressShutter; pressShutter = null; g.cameraOpen = false; press?.(result) },
+  }
   window.__glasses = g
   /** Image containers that took a picture since the page was last built. */
   let filled = new Set<number | undefined>()
@@ -87,7 +98,12 @@ export function installFakeBridge() {
           return 0
         }
         case 'captureImageFromCamera': {
-          if (g.camera === 'none') return null
+          let answer: 'photo' | 'none' = g.camera === 'none' ? 'none' : 'photo'
+          if (g.camera === 'shutter') {
+            g.cameraOpen = true
+            answer = await new Promise<'photo' | 'none'>(resolve => { pressShutter = resolve })
+          }
+          if (answer === 'none') return null
           const canvas = new OffscreenCanvas(2400, 1800)
           const ctx = canvas.getContext('2d')!
           ctx.fillStyle = '#284'

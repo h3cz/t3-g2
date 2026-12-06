@@ -6,6 +6,8 @@ import { FakeT3, type FakeMachine } from './fake-t3'
 const SCROLL_TOP = 1
 const SCROLL_BOTTOM = 2
 const DOUBLE_CLICK = 3
+const FOREGROUND_ENTER = 4
+const FOREGROUND_EXIT = 5
 const LONG_PRESS = 9
 const LONG_PRESS_RELEASE = 10
 
@@ -36,6 +38,9 @@ export class Glasses {
   doubleTap() { return this.send('sysEvent', { eventType: DOUBLE_CLICK }) }
   longPress() { return this.send('sysEvent', { eventType: LONG_PRESS }) }
   release() { return this.send('sysEvent', { eventType: LONG_PRESS_RELEASE }) }
+  /** Another app (the phone's camera, a notification) takes the foreground, then gives it back. */
+  foregroundExit() { return this.send('sysEvent', { eventType: FOREGROUND_EXIT }) }
+  foregroundEnter() { return this.send('sysEvent', { eventType: FOREGROUND_ENTER }) }
   speak() { return this.send('audioEvent', { audioPcm: SPEECH }) }
   /** An item chosen from the glasses' own menu (tap, then hold). */
   menu(itemID: number) { return this.send('menuItemClickEvent', { itemID }) }

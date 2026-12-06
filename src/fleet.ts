@@ -54,6 +54,9 @@ export class Fleet {
   private machines = new Map<string, Machine>()
   private listeners = new Set<Listener>()
   private openHandler: OpenHandler | null = null
+  /** A short instruction from the glasses for whoever holds the phone, e.g. while Snap & Ask's camera is open. */
+  phonePrompt: string | null = null
+  private promptListeners = new Set<() => void>()
   private flush: ReturnType<typeof setTimeout> | undefined
 
   constructor(
@@ -65,6 +68,19 @@ export class Fleet {
   subscribe(listener: Listener): () => void {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
+  }
+
+  /** The phone page listens here for prompts from the glasses; kept apart from `state` so a prompt never re-renders the glasses. */
+  subscribePrompt(listener: () => void): () => void {
+    this.promptListeners.add(listener)
+    return () => this.promptListeners.delete(listener)
+  }
+
+  /** Shows (or, with null, clears) a prompt on the phone page. */
+  setPhonePrompt(text: string | null) {
+    if (this.phonePrompt === text) return
+    this.phonePrompt = text
+    for (const listener of this.promptListeners) listener()
   }
 
   /** Registered by the glasses UI so the phone page can send a thread to it. */
