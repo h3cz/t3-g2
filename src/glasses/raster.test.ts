@@ -140,6 +140,8 @@ describe('PNG', () => {
 })
 
 describe('the whole pipeline', () => {
+  // A real 1920 x 1080 frame is the point of this test, and it is CPU-bound: ~1.4 s on a quiet N100, but a
+  // shared CI runner with the other test files in parallel workers has gone past vitest's 5 s default.
   it('a 1080p screenshot becomes four dithered tiles that together fill the fitted size', () => {
     const shot = ramp(1920, 1080)
     const out = prepareForGlasses(shot, { w: 576, h: 257 })
@@ -150,5 +152,5 @@ describe('the whole pipeline', () => {
       expect({ w: png.w, h: png.h }).toEqual({ w: t.w, h: t.h })
       for (const v of png.pixels) expect(v % 17).toBe(0)
     }
-  })
+  }, 30_000)
 })
