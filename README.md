@@ -140,4 +140,6 @@ See [PRIVACY.md](PRIVACY.md). In short: the app only talks to servers you pair, 
 
 ## License
 
-MIT. Not affiliated with Even Realities or T3 Tools. "T3 Code" is the name of their product; this is an independent client for it.
+MIT: see [LICENSE](LICENSE) (copyright Raj Sharma, the upstream author) and [NOTICE](NOTICE) for credits.
+
+Not affiliated with or endorsed by Even Realities, T3 Tools Inc. or the upstream author. "T3 Code" is T3 Tools Inc.'s product and "Even Realities", "G2" and "Even Hub" are Even Realities' names; this is an independent client that works with them.
