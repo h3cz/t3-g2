@@ -25,7 +25,7 @@ function QuickReplies({ fleet, saved }: { fleet: Fleet; saved: string[] }) {
   return (
     <Section
       label="Quick replies"
-      note={`In a thread on the glasses, tap then hold opens the menu: pick one and it is sent as a message. Up to ${MAX_QUICK_REPLIES}, short enough for the menu. Empty hides them.`}
+      note={`In a thread on the glasses, tap then hold opens the menu: pick one and it is sent as a message. Answers suggested from the agent's last message (options, yes or no) come first, marked ▷; these follow. Up to ${MAX_QUICK_REPLIES}, short enough for the menu. Empty hides them.`}
       action={items.join() !== DEFAULT_QUICK_REPLIES.join() && <Button size="sm" variant="ghost" onClick={() => setItems([...DEFAULT_QUICK_REPLIES])}>Reset to default</Button>}
     >
       {items.map((text, i) => (

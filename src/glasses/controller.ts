@@ -44,6 +44,7 @@ import {
 } from './ask'
 import { codexModel, generatedOf, generatePrompt, GENERATE_SLOW_MS, GENERATE_TIMEOUT_MS, pickGenerateMachine } from './generate'
 import { stripImages } from './media'
+import { latestSettledAssistant, MAX_SMART, SMART_MARK, smartReplies, type SmartReply } from './smartReplies'
 
 type Sdk = typeof import('@evenrealities/even_hub_sdk')
 type Screen = 'status' | 'list' | 'thread' | 'compose' | 'answer' | 'media' | 'generate'
@@ -66,6 +67,14 @@ const MENU_TASK_PAUSE = 10
 const MENU_PAGE_REFRESH = 11
 /** Menu ids for quick replies: MENU_QUICK + the reply's index. */
 const MENU_QUICK = 40
+/** Menu ids for replies suggested from the agent's last message: MENU_SMART + the suggestion's index. */
+const MENU_SMART = 50
+/** The glasses menu takes at most this many items. */
+const MENU_MAX = 10
+/** Fixed quick replies always kept in the menu ("Continue" never drops out for a suggestion). */
+const MIN_FIXED = 2
+/** Suggestions kept even when the fixed replies would fill the menu, so a yes/no pair still shows. */
+const MIN_SMART = 2
 /** How long an alert stays in the header. */
 const ALERT_MS = 8_000
 /** Menu ids for switching page: MENU_PAGE + the page's index in PAGES. */
@@ -97,6 +106,19 @@ export function menuLabel(name: string): string {
   }
   return `${out.trimEnd()}…`
 }
+/** Suggested replies as one menu shows them: by item id, with the message they answer. */
+interface SmartOnMenu { source: string; items: Map<number, SmartReply> }
+
+/** The suggestions of `offer` that `menu` (as sent: deduped, labels fitted) shows, by item id. */
+function onMenu(offer: { source: string; replies: SmartReply[] }, menu: ReadonlyArray<[number, string]>): SmartOnMenu | null {
+  const items = new Map<number, SmartReply>()
+  for (const [id, label] of menu) {
+    const reply = id >= MENU_SMART && id < MENU_SMART + MAX_SMART ? offer.replies[id - MENU_SMART] : undefined
+    if (reply && menuLabel(reply.label) === label) items.set(id, reply)
+  }
+  return items.size ? { source: offer.source, items } : null
+}
+
 /** How long a first tap stays armed, waiting for the second. */
 const ARM_MS = 6_000
 const MENU_ALLOW = 12
@@ -307,7 +329,7 @@ export class GlassesController {
   private rendering: Promise<void> = Promise.resolve()
   /** A hands-free recording: started from the menu, so it keeps going after the touchpad is released. */
   private latched = false
-  private latest: { layout: string; boxes: Box[]; menu?: Array<[number, string]>; images?: ImageSlot[]; onImages?: (ok: boolean) => void; pictures: string; swap: boolean; focus?: Point } | null = null
+  private latest: { layout: string; boxes: Box[]; menu?: Array<[number, string]>; smart: SmartOnMenu | null; images?: ImageSlot[]; onImages?: (ok: boolean) => void; pictures: string; swap: boolean; focus?: Point } | null = null
   /**
    * Set once the glasses refuse a picture sent into a container that already showed one (see `swap` in
    * draw). Untested on hardware, so the first refusal turns swapping off for the rest of the session and
@@ -500,19 +522,23 @@ export class GlassesController {
       if (at >= 0) boxes.splice(at, 1)
     }
     if (boxes.length > MAX_TEXT_BOXES) console.error('[t3-g2] too many containers on', nextLayout, boxes.length)
-    this.latest = { layout: signature, boxes, menu, images, onImages, pictures, swap, focus }
+    // The suggestions this menu carries, by item id, so a click sends what that menu showed.
+    const smart = menu && this.smartOffer ? onMenu(this.smartOffer, menu) : null
+    this.latest = { layout: signature, boxes, menu, smart, images, onImages, pictures, swap, focus }
     this.wanted = signature
     this.wantedPictures = pictures
     this.rendering = this.rendering.catch(() => {}).then(async () => {
       const frame = this.latest
       if (!frame) return
       this.latest = null
-      const { layout, boxes, menu, images, onImages, pictures, swap, focus } = frame
+      const { layout, boxes, menu, smart, images, onImages, pictures, swap, focus } = frame
       // A newer frame is wanted: tiles for this one stop going out.
       const stale = () => this.wanted !== layout || this.wantedPictures !== pictures
       const tiles = images ?? []
       // A swap frame asked for before swapping was refused rebuilds like any other new picture.
       if (layout === this.layout && this.created && !(swap && this.swapRefused)) {
+        // Same layout, so the very same menu items are on the glasses: they now answer this frame's message.
+        this.smartOnGlasses = smart
         for (const box of boxes) {
           const text = box.text || ' '
           if (this.sent.get(box.slot) === text && this.bright.get(box.slot) === box.brightness) continue
@@ -584,6 +610,7 @@ export class GlassesController {
       // The old page is still up if the glasses refused this one. Forget that this layout is showing, so
       // the next frame rebuilds instead of writing new text into the wrong page.
       if (!shown) { this.layout = ''; onImages?.(false); return }
+      this.smartOnGlasses = smart
       // One at a time: the glasses take a picture over BLE in about a second and do not queue them.
       // Each tile is a separate call; once a newer screen is wanted, the rest of these are not sent.
       let ok = true
@@ -1238,6 +1265,36 @@ export class GlassesController {
   }
 
   private chatCache: { messages: ThreadMessage[]; gap: boolean; view: ReturnType<typeof chatView> } | null = null
+
+  /**
+   * Replies suggested from the agent's latest finished message in the open thread, worked out once per
+   * message (a menu change rebuilds the page, so it must not change while text streams). None while the
+   * agent works, while a question or approval waits (it has its own answer screen), or once the user replied.
+   */
+  private smartNow(): { source: string; replies: SmartReply[] } | null {
+    const thread = this.current
+    if (!thread || this.screen !== 'thread' || this.live.requests.length) return null
+    const fresh = this.machineOf(thread)?.thread(thread.id) ?? thread
+    if (isBusy(fresh.status) || fresh.needsInput) return null
+    const message = latestSettledAssistant(this.live.messages)
+    if (!message) return null
+    const fixed = this.fleet.state.settings.quickReplies
+    // The whole text is part of the source: an edit to a settled message (even one of the same length)
+    // makes new suggestions, and makes the old ones out of date.
+    const source = `${keyOf(thread)}:${message.id}:${message.text}`
+    const key = `${source} ${fixed.join('|')}`
+    if (this.smartCache?.key !== key) this.smartCache = { key, source, replies: smartReplies(message.text, fixed) }
+    return this.smartCache
+  }
+
+  private smartCache: { key: string; source: string; replies: SmartReply[] } | null = null
+  /** The suggestions the thread menu last built offers; they reach the glasses only with its page. */
+  private smartOffer: { source: string; replies: SmartReply[] } | null = null
+  /**
+   * The suggestions in the menu the glasses actually show (set once a page is accepted, kept when a rebuild
+   * is refused and the old page stays up), and the message they answer. A click sends what was on screen.
+   */
+  private smartOnGlasses: SmartOnMenu | null = null
 
   private chat() { return this.chatData().lines }
 
@@ -2183,7 +2240,7 @@ export class GlassesController {
       { slot: 'body', x: 0, y: rowY(1), w: TEXT_W, h: rowsH(rows), text: loading ? 'Loading…' : bottomAnchor(view.lines, rows) || 'No messages yet.', brightness: MID },
       ...this.barBoxes(bar, rowY(1), rowsH(rows)),
       { slot: 'status', x: 0, y: rowY(1 + rows), w: FULL_W, h: rowsH(1), text: fitWidth(status.text, FULL_W - 4), brightness: status.brightness },
-    ], [...this.voiceMenu(), ...this.alertMenu(), ...(this.chatData().media.length ? [[MENU_VIEW_IMAGE, 'View newest image'] as [number, string]] : []), ...this.quickMenu()])
+    ], this.threadMenu())
   }
 
   // --- answering ---------------------------------------------------------------------------
@@ -2490,20 +2547,55 @@ export class GlassesController {
     return alert?.action ? [[MENU_OPEN_ALERT, alert.action === 'usage' ? 'Open Usage' : `Open: ${alert.text.replace(/^\S+\s/, '')}`]] : []
   }
 
-  /** Canned replies in the thread menu: one tap sends the words. */
-  private quickMenu(): Array<[number, string]> {
-    if (this.hold || this.recorder.busy) return []
-    return this.fleet.state.settings.quickReplies.slice(0, 5).map((text, i) => [MENU_QUICK + i, text])
+  /** The thread menu: voice and other actions first, then suggested replies, then the fixed ones. */
+  private threadMenu(): Array<[number, string]> {
+    const actions = [...this.voiceMenu(), ...this.alertMenu(), ...(this.chatData().media.length ? [[MENU_VIEW_IMAGE, 'View newest image'] as [number, string]] : [])]
+    return [...actions, ...this.quickMenu(MENU_MAX - actions.length)]
   }
 
-  private async sendQuick(text: string) {
+  /**
+   * Replies in the thread menu, within `room` items: suggestions for the agent's last message (marked ▷),
+   * then the user's fixed replies. Suggestions take only the room the fixed replies leave, except that
+   * MIN_SMART of them may push out the last fixed ones (never the first MIN_FIXED).
+   */
+  private quickMenu(room: number): Array<[number, string]> {
+    this.smartOffer = null
+    if (this.hold || this.recorder.busy) return []
+    const fixed = this.fleet.state.settings.quickReplies.slice(0, 5)
+    const smart = this.smartNow()
+    const fit = Math.max(0, Math.min(MAX_SMART, Math.max(room - fixed.length, Math.min(MIN_SMART, room - Math.min(fixed.length, MIN_FIXED)))))
+    const shown = smart ? smart.replies.slice(0, fit) : []
+    if (smart && shown.length) this.smartOffer = { source: smart.source, replies: shown }
+    return [
+      ...shown.map((reply, i): [number, string] => [MENU_SMART + i, reply.label]),
+      ...fixed.slice(0, Math.max(0, room - shown.length)).map((text, i): [number, string] => [MENU_QUICK + i, text]),
+    ]
+  }
+
+  /**
+   * A suggested reply picked from the menu on the glasses: what that item showed, sent only if it still
+   * answers the newest message (a page with newer suggestions may not have reached the glasses yet).
+   */
+  private async sendSmart(item: number) {
+    const shown = this.smartOnGlasses
+    const reply = shown?.items.get(item)
+    if (!shown || !reply) return
+    if (this.smartNow()?.source !== shown.source) {
+      await this.showNotice('That suggestion is out of date. Nothing sent.', 3000)
+      return
+    }
+    await this.sendQuick(reply.text, reply.label.slice(SMART_MARK.length))
+  }
+
+  /** Sends a quick reply; the notice shows `label`, which can be shorter than what is sent. */
+  private async sendQuick(text: string, label = text) {
     const thread = this.current
     const machine = thread && this.machineOf(thread)
     if (!thread || !machine || this.screen !== 'thread') return
     try {
       await machine.sendText(thread, text)
       this.scroll = jumpToBottom(this.scroll)
-      await this.showNotice(`● sent: ${text}`, 3000)
+      await this.showNotice(`● sent: ${label}`, 3000)
     } catch (error) {
       await this.showNotice(error, 6000)
     }
@@ -2951,6 +3043,8 @@ export class GlassesController {
       } else if (item >= MENU_QUICK && item < MENU_QUICK + 5) {
         const reply = this.fleet.state.settings.quickReplies[item - MENU_QUICK]
         if (reply) void this.sendQuick(reply)
+      } else if (item >= MENU_SMART && item < MENU_SMART + MAX_SMART) {
+        void this.sendSmart(item)
       } else if (item === MENU_BACK) {
         this.usageDriver = null; this.pageCursor = 0; this.pageTop = 0; this.armed = null
         void this.renderList()

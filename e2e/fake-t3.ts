@@ -95,6 +95,23 @@ export class FakeT3 {
   /** The reply a started thread gives, from what it was started with; none leaves it without one. */
   private answer: ((launch: Record<string, unknown>) => string | undefined) | null = null
 
+  /** Open thread subscriptions, by machine origin and thread id: where `pushMessage` sends its events. */
+  private threadStreams = new Map<string, (values: unknown[]) => void>()
+  private eventSequence = 1
+
+  /** The machine's server announces a new or changed message on a thread the app has open. */
+  pushMessage(origin: string, threadId: string, message: { id: string; role: 'user' | 'assistant'; text: string; streaming?: boolean }) {
+    const send = this.threadStreams.get(`${origin} ${threadId}`)
+    if (!send) throw new Error(`thread ${threadId} is not open on ${origin}`)
+    this.eventSequence += 1
+    send([{ kind: 'event', sequence: this.eventSequence, event: { type: 'message.updated', payload: { streaming: false, createdAt: ISO, ...message } } }])
+  }
+
+  /** Whether the app has a thread subscription open on this machine. */
+  watching(origin: string, threadId: string) {
+    return this.threadStreams.has(`${origin} ${threadId}`)
+  }
+
   /** Files in a thread's workspace that `assets.createUrl` signs and the asset route serves, by workspace path. */
   private files = new Map<string, { body: Buffer; mimeType: string }>()
   /** Signed asset tokens handed out, to the workspace path each one serves. */
@@ -195,6 +212,7 @@ export class FakeT3 {
         case 'orchestration.subscribeShell':
           return chunk([{ kind: 'snapshot', snapshot: { threads: m.threads.map(shellThread), projects: m.projects, snapshotSequence: 1 } }])
         case 'orchestration.subscribeThread':
+          this.threadStreams.set(`${m.origin} ${String(payload.threadId)}`, chunk)
           return chunk([])
         case 'server.getConfig': {
           const byInstance = new Map<string, string[]>()
