@@ -5,18 +5,20 @@ import type { ImageKind, RenderChoice, RenderInfo } from './raster'
  * The glasses menu (tap, then hold) while a picture is full screen. Ids MENU_MEDIA .. MENU_MEDIA + 9
  * belong to it, one per item, so it never collides with the other screens' items and stays within the
  * firmware's 10 items. An item is an action: redraw the picture another way, or step through its
- * readable regions, or ask an agent about it (by voice, to read its text, or to two agents at once).
+ * readable regions, or ask an agent about it (by voice, to read its text, or to two agents at once), or
+ * have one generate a new picture.
  */
 export const MENU_MEDIA = 60
 export const MEDIA_MENU_MAX = 10
 
-export type MediaAction = { type: 'render'; choice: RenderChoice } | { type: 'regions' } | { type: 'ask'; mode: AskMode }
+export type MediaAction = { type: 'render'; choice: RenderChoice } | { type: 'regions' } | { type: 'ask'; mode: AskMode } | { type: 'generate' }
 
 /**
  * What the menu needs to know about the view besides how the picture is drawn: whether regions are being
- * stepped through, and whether the machine offers both a Claude and a Codex model (for the council).
+ * stepped through, whether the machine offers both a Claude and a Codex model (for the council), and
+ * whether Generate picture fits (it gives way to the view's own Show answer, to stay within 10 items).
  */
-export interface MediaMenuState { regions: boolean; council?: boolean }
+export interface MediaMenuState { regions: boolean; council?: boolean; generate?: boolean }
 
 interface MediaMenuItem {
   /** The label (at most 32 bytes on the glasses), given how the picture is drawn and viewed now. */
@@ -48,6 +50,8 @@ const ITEMS: MediaMenuItem[] = [
   { label: () => 'Ask about it', pick: () => ({ type: 'ask', mode: 'ask' }) },
   { label: () => 'Read text', pick: () => ({ type: 'ask', mode: 'read' }) },
   { label: () => 'Ask council (A/B)', pick: () => ({ type: 'ask', mode: 'council' }), offered: state => !!state.council },
+  // A new picture from a spoken brief, made by an agent; it opens here when it is ready.
+  { label: () => 'Generate picture', pick: () => ({ type: 'generate' }), offered: state => !!state.generate },
 ]
 if (ITEMS.length > MEDIA_MENU_MAX) throw new Error('the picture menu has more items than the glasses show')
 

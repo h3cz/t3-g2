@@ -42,9 +42,11 @@ import {
   answerOf, ASK_SLOW_MS, ASK_TIMEOUT_MS, askPrompt, imageReference, parseAnswer, pickCouncil, regionRect, textBase64,
   type AskMode, type AskModel, type AskRegion,
 } from './ask'
+import { codexModel, generatedOf, generatePrompt, GENERATE_SLOW_MS, GENERATE_TIMEOUT_MS, pickGenerateMachine } from './generate'
+import { stripImages } from './media'
 
 type Sdk = typeof import('@evenrealities/even_hub_sdk')
-type Screen = 'status' | 'list' | 'thread' | 'compose' | 'answer' | 'media'
+type Screen = 'status' | 'list' | 'thread' | 'compose' | 'answer' | 'media' | 'generate'
 
 const SEEN_KEY = 't3g2.seen'
 const NOTICE_MS = 4_500
@@ -151,6 +153,8 @@ type VoiceTarget =
   | { kind: 'new'; machineId: string | undefined; forPage: boolean; updates: PageUpdates; settings: NewThreadSettings; project: string; session: number }
   /** A question about the picture on screen (Ask about it, Ask council): goes to new threads on its machine. */
   | { kind: 'ask'; machineId: string; ask: AskSession }
+  /** A brief for Generate picture: goes to a new thread on the machine picked when it started. */
+  | { kind: 'generate'; machineId: string; gen: GenerateSession }
 
 /** Menu ids of the answer view (and Show answer on the picture). Zoom to: MENU_ASK_ZOOM + the region's index. */
 const MENU_ASK_SHOW = 77
@@ -199,6 +203,36 @@ interface AskSession {
   startedAt: number
   top: number
   handles: OpenThread[]
+  timer: ReturnType<typeof setTimeout> | undefined
+}
+
+/** Generate picture, from the list menu or the picture menu; and Stop waiting / Back on its screen. */
+const MENU_GENERATE = 17
+const MENU_GEN_STOP = 18
+
+/**
+ * Generating a picture from a spoken brief (see generate.ts). Recording (the brief, hands-free), sending
+ * (launching the thread), waiting (for a reply that links the picture, GENERATE_TIMEOUT_MS at most), then
+ * the picture opens in the viewer, or it failed. The generate screen shows it; double tap cancels.
+ */
+interface GenerateSession {
+  run: number
+  phase: 'recording' | 'sending' | 'waiting' | 'failed'
+  /** Where it was started from, and where cancelling goes back to. */
+  from: 'list' | 'media'
+  machineId: string
+  pairing: string
+  label: string
+  /** The project the thread starts in: its ./generated/ folder is where the picture is saved. */
+  projectId: string
+  glassesMode: boolean
+  model: string
+  threadId: string
+  live: ThreadLive | null
+  blocked: boolean
+  message: string
+  startedAt: number
+  handle: OpenThread | null
   timer: ReturnType<typeof setTimeout> | undefined
 }
 
@@ -356,6 +390,7 @@ export class GlassesController {
     this.checkMediaPairings(state)
     if (state.phase === 'unpaired') {
       this.closeThreadStream()
+      this.stopGenerate()
       this.screen = 'status'
       return this.showMessage('T3 Code', 'Not connected.\n\nOpen this app on your phone\nand pair it with your T3 Code machine.\n\nTap to try the demo.')
     }
@@ -371,6 +406,8 @@ export class GlassesController {
     }
     // Answering, composing or looking at a picture is not interrupted by the feed changing underneath it.
     if (this.screen === 'media' && this.ask?.phase === 'waiting') this.checkAsk(this.ask)
+    if (this.gen) this.checkGenerateFleet(this.gen)
+    if (this.screen === 'generate') return this.scheduleRender()
     if (this.screen === 'compose' || this.screen === 'media') return
     if (this.screen === 'answer') return this.scheduleRender()
     const unreachable = state.machines.length > 0 && state.machines.every(m => m.link !== 'live' && m.error)
@@ -578,6 +615,7 @@ export class GlassesController {
     if (this.screen === 'thread') return this.renderThread()
     if (this.screen === 'compose') return this.renderCompose()
     if (this.screen === 'media') return this.renderMedia()
+    if (this.screen === 'generate') return this.renderGenerate()
   }
 
   // --- list --------------------------------------------------------------------------------
@@ -631,7 +669,7 @@ export class GlassesController {
       { slot: 'body', x: 0, y: rowY(1), w: width, h: rowsH(LIST_ROWS), text: dim, brightness: 1 },
       { slot: 'selected', x: 0, y: rowY(1), w: width, h: rowsH(LIST_ROWS), text: bright, brightness: BRIGHT },
       ...(bar.thumb ? this.barBoxes(bar, rowY(1), rowsH(LIST_ROWS)) : []),
-    ], [...this.alertMenu(), ...this.pageMenu(), [MENU_JUMP_TOP, 'Jump to top'], [MENU_NEW_PAGE, 'New page by voice']])
+    ], [...this.alertMenu(), ...this.pageMenu(), [MENU_JUMP_TOP, 'Jump to top'], [MENU_NEW_PAGE, 'New page by voice'], [MENU_GENERATE, 'Generate picture']])
   }
 
   // --- pages -------------------------------------------------------------------------------
@@ -1077,6 +1115,8 @@ export class GlassesController {
     const thread = this.fleet.machine(machineId)?.thread(threadId)
     if (!thread) return false
     this.answer = null
+    // Leaving the generate screen drops what it was doing, so the picture cannot take over the screen later.
+    this.stopGenerate()
     await this.open(thread)
     return true
   }
@@ -1267,7 +1307,11 @@ export class GlassesController {
     this.screen = 'media'
     this.clearNotice()
     this.loadMedia()
-    // Ask council is only offered when the machine has both a Claude and a Codex model.
+    this.detectCouncil(viewer)
+  }
+
+  /** Ask council is only offered when the machine has both a Claude and a Codex model. */
+  private detectCouncil(viewer: NonNullable<GlassesController['viewer']>) {
     const machine = this.fleet.machine(viewer.machineId)
     void Promise.resolve(machine?.config()).then(config => {
       viewer.council = !!pickCouncil(config ?? null)
@@ -1309,6 +1353,7 @@ export class GlassesController {
     if (viewer.lastTap) viewer.zoom = viewer.lastTap.before
     viewer.lastTap = null
     if (action.type === 'ask') return void this.startAsk(action.mode)
+    if (action.type === 'generate') return void this.startGenerate('media')
     if (action.type === 'regions') {
       viewer.zoom = viewer.zoom?.kind === 'regions' ? null : { kind: 'regions', regions: segmentRegions(shown.zoom, regionWindow(shown.zoom)), index: 0 }
     } else {
@@ -1513,7 +1558,7 @@ export class GlassesController {
     const viewer = this.viewer
     const ask = this.ask
     const aside = !!ask && !!viewer && ask.hidden && viewer.items[viewer.index]?.key === ask.media.key
-    return [...mediaMenu(info, { regions, council: !!viewer?.council }), ...(aside ? [[MENU_ASK_SHOW, 'Show answer'] as [number, string]] : [])]
+    return [...mediaMenu(info, { regions, council: !!viewer?.council, generate: !aside }), ...(aside ? [[MENU_ASK_SHOW, 'Show answer'] as [number, string]] : [])]
   }
 
   /** The ask the media screen is showing instead of the picture, if any. */
@@ -1823,6 +1868,243 @@ export class GlassesController {
       ...(bar.thumb ? this.barBoxes(bar, rowY(1), rowsH(PAGE_ROWS)) : []),
       { slot: 'status', x: 0, y: rowY(1 + PAGE_ROWS), w: FULL_W, h: rowsH(1), text: fitWidth(status.text, FULL_W - 4), brightness: status.brightness },
     ], this.askMenu(ask))
+  }
+
+  // --- generating a picture ----------------------------------------------------------------
+
+  /** A picture being generated (see GenerateSession); the generate screen shows it. */
+  private gen: GenerateSession | null = null
+  private genRun = 0
+  /** Where the generate screen started from (for a session already dropped, the list). */
+  private genFrom: 'list' | 'media' = 'list'
+
+  /** Where leaving the generate screen goes: the picture it was started on, if still open, else the thread or list. */
+  private generateOrigin(): Screen {
+    if (this.genFrom === 'media' && this.viewer) return 'media'
+    return this.current ? 'thread' : 'list'
+  }
+
+  /**
+   * Generate picture, from the list menu or the picture menu. Picks the machine (the setting, or Auto,
+   * which prefers the NAS), then records the brief hands-free: tap sends, and the usual pause, grace
+   * period and cancel apply. The machine must be paired with operate access, since this starts a thread.
+   */
+  private async startGenerate(from: 'list' | 'media') {
+    if (this.gen || this.composeLocked()) return
+    const state = this.fleet.state
+    const viewer = from === 'media' ? this.viewer : null
+    const current = viewer?.machineId ?? this.current?.machineId ?? this.fleet.defaultMachine?.id ?? null
+    const id = pickGenerateMachine(state.machines, state.settings.generateMachine, current)
+    const machine = id ? this.fleet.machine(id) : undefined
+    const pairing = id ? this.pairingOf(id) : null
+    if (!id || !machine || !pairing) return void this.showNotice('No machine to generate on. Pair one on your phone.', 4000)
+    if (from === 'media') this.stopAsk()
+    // A picture's thread keeps its project (so the new picture lands next to it); else the saved project.
+    const saved = projectOn(state.settings.projectId, machine.projects())
+    const projectId = viewer && viewer.machineId === id ? machine.projectOf(viewer.threadId) ?? saved : saved
+    const gen: GenerateSession = {
+      run: ++this.genRun, phase: 'recording', from, machineId: id, pairing, label: machine.record.label, projectId,
+      glassesMode: state.settings.generateGlassesMode, model: '', threadId: '', live: null, blocked: false, message: '',
+      startedAt: Date.now(), handle: null, timer: undefined,
+    }
+    this.gen = gen
+    this.genFrom = from
+    this.screen = 'generate'
+    this.clearNotice()
+    if (!state.machines.find(m => m.id === id)?.canOperate) {
+      return this.failGenerate(gen, `Generating starts a thread on ${gen.label}, which needs operate access (orchestration:operate). This pairing is read-only: pair the machine again on your phone with operate access.`)
+    }
+    await this.startHandsFree()
+    // The mic did not open (startRecording said why): back to where it started.
+    if (!this.recorder.busy && this.gen === gen && gen.phase === 'recording') this.leaveGenerate(true)
+  }
+
+  /** Stops what a generate session is waiting on: its thread's stream and its deadline. */
+  private settleGenerate(gen: GenerateSession) {
+    gen.handle?.close()
+    gen.handle = null
+    clearTimeout(gen.timer)
+    gen.timer = undefined
+  }
+
+  /** Drops the session (cancelled, its machine went, the app is closing): nothing it started is followed. */
+  private stopGenerate() {
+    const gen = this.gen
+    if (!gen) return
+    this.gen = null
+    this.settleGenerate(gen)
+    if (this.queued?.kind === 'generate' && this.queued.gen === gen) this.hold?.cancel()
+    else if (gen.phase === 'recording' && this.recorder.busy) void this.cancelRecording()
+  }
+
+  /** Drops the session and goes back to where it started. */
+  private leaveGenerate(render = false) {
+    this.stopGenerate()
+    if (this.screen === 'generate') this.screen = this.generateOrigin()
+    if (render) void this.refresh()
+  }
+
+  /** Ends a session still recording its brief (discarded, cancelled, or nothing was said). */
+  private endGenerateRecording() {
+    if (this.gen?.phase !== 'recording') return
+    this.gen = null
+    if (this.screen === 'generate') this.screen = this.generateOrigin()
+  }
+
+  private failGenerate(gen: GenerateSession, message: string) {
+    this.settleGenerate(gen)
+    gen.phase = 'failed'
+    gen.message = message
+    if (this.gen === gen && this.screen === 'generate') void this.renderGenerate()
+  }
+
+  /** After the fleet changes: a session whose machine went or was paired again is dropped; a waiting one looks again. */
+  private checkGenerateFleet(gen: GenerateSession) {
+    if (gen.phase === 'failed') return
+    if (this.pairingOf(gen.machineId) !== gen.pairing) {
+      const recording = gen.phase === 'recording'
+      if (recording) { this.stopGenerate(); this.gen = gen } // keep it on screen as failed
+      return this.failGenerate(gen, `${gen.label} was removed or paired again. ${recording ? 'Nothing was sent.' : 'Stopped waiting for the picture.'}`)
+    }
+    if (gen.phase === 'waiting') this.checkGenerate(gen)
+  }
+
+  /** Double tap (or Stop waiting) on the generate screen: stop waiting, or go back after a failure. */
+  private backFromGenerate(gen: GenerateSession) {
+    const waiting = gen.phase === 'sending' || gen.phase === 'waiting'
+    this.leaveGenerate(!waiting)
+    if (waiting) void this.showNotice('Stopped waiting. The picture thread keeps going in T3.', 3500)
+  }
+
+  /**
+   * Starts the thread on the chosen machine: a Codex model when it offers one, the brief as a WAV and the
+   * prompt (with Glasses mode when on). Nothing goes out once cancelled or the machine changed.
+   */
+  private async sendGenerate(gen: GenerateSession, wav: Uint8Array) {
+    if (this.gen !== gen) { this.sending = false; return }
+    gen.phase = 'sending'
+    gen.startedAt = Date.now()
+    void this.refresh()
+    const valid = () => this.gen === gen && this.pairingOf(gen.machineId) === gen.pairing
+    const machine = this.fleet.machine(gen.machineId)
+    try {
+      if (!machine || !valid()) throw new DestinationChangedError()
+      const config = await machine.config().catch(() => null)
+      const settings = this.fleet.state.settings
+      const saved = { ...settings, projectId: gen.projectId }
+      const codex = codexModel(config)
+      // No Codex model here: the saved model if this machine offers it, else its default.
+      const chosen = codex ? { ...saved, ...codex } : modelOffered(saved, config) === false ? { ...saved, instanceId: '', model: '' } : saved
+      gen.model = chosen.model || config?.defaultModel?.model || ''
+      const stamp = new Date().toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+      const threadId = await machine.launch({
+        settings: chosen, title: `Glasses picture ${stamp}`, text: generatePrompt(gen.glassesMode, voiceText(settings)),
+        attachment: { name: `brief-${Date.now()}.wav`, mimeType: 'audio/wav', bytes: wav },
+        stillValid: valid,
+      })
+      this.sending = false
+      // Cancelled, or failed (its machine went or was paired again), while the thread started: it keeps
+      // going on the machine, and is not followed.
+      if (this.gen !== gen || gen.phase !== 'sending') return
+      gen.threadId = threadId
+      gen.phase = 'waiting'
+      gen.startedAt = Date.now()
+      gen.timer = setTimeout(() => this.generateTimedOut(gen), GENERATE_TIMEOUT_MS)
+      gen.handle = machine.openThread(threadId, live => {
+        gen.live = live
+        this.checkGenerate(gen)
+      })
+      void this.refresh()
+    } catch (error) {
+      this.sending = false
+      if (this.gen !== gen || gen.phase !== 'sending') return
+      this.failGenerate(gen, error instanceof DestinationChangedError
+        ? `${gen.label} was removed or paired again. Nothing was sent.`
+        : error instanceof Error ? error.message : 'The brief could not be sent.')
+    }
+  }
+
+  /** Looks at the thread's reply: a linked picture opens in the viewer; a reply without one is shown. */
+  private checkGenerate(gen: GenerateSession) {
+    if (this.gen !== gen || gen.phase !== 'waiting' || !gen.live) return
+    const thread = this.fleet.machine(gen.machineId)?.thread(gen.threadId)
+    const state = generatedOf(gen.live, thread ? isBusy(thread.status) : null)
+    gen.blocked = state.state === 'blocked'
+    if (state.state !== 'done') { if (this.screen === 'generate') this.scheduleRender(); return }
+    if (!state.media.length) {
+      const said = stripImages(state.text).replace(/\s+/g, ' ').trim()
+      return this.failGenerate(gen, `The reply had no picture the glasses can show.${said ? `\n\n${said.slice(0, 400)}` : ''}`)
+    }
+    this.settleGenerate(gen)
+    this.gen = null
+    // Only while its screen is up; it never takes over another screen.
+    if (this.screen !== 'generate') return void this.showNotice('Your picture is ready in T3.', 4000)
+    this.openGenerated(gen, state.media)
+  }
+
+  private generateTimedOut(gen: GenerateSession) {
+    if (this.gen !== gen || gen.phase !== 'waiting') return
+    this.failGenerate(gen, `No picture after ${Math.round(GENERATE_TIMEOUT_MS / 60_000)} min. The thread keeps going on ${gen.label}; its reply will be there.`)
+  }
+
+  /**
+   * The new picture, full screen in the viewer (its thread's pictures, newest shown): zoom and the picture
+   * menu work as for any other. With Glasses mode the picture is line art, so it is drawn as a diagram.
+   */
+  private openGenerated(gen: GenerateSession, media: Media[]) {
+    this.loader.cancel()
+    this.stopAsk()
+    const scope = `${gen.pairing}|${gen.threadId}|`
+    const items = media.map(m => ({ ...m, key: scope + m.key }))
+    const choices = new Map<string, RenderChoice>(gen.glassesMode ? items.map(m => [m.key, { kind: 'diagram', invert: false }]) : [])
+    const viewer = { machineId: gen.machineId, pairing: gen.pairing, threadId: gen.threadId, items, index: items.length - 1, top: 0, shown: null, choices, zoom: null, lastTap: null, council: false }
+    this.viewer = viewer
+    this.screen = 'media'
+    this.clearNotice()
+    this.loadMedia()
+    this.detectCouncil(viewer)
+  }
+
+  private generateLines(gen: GenerateSession): string[] {
+    const wrap = (text: string) => text.split('\n').flatMap(line => (line.trim() ? wrapWidth(line, TEXT_W - 8) : ['']))
+    if (gen.phase === 'failed') return wrap(gen.message)
+    const mode = `Glasses mode: ${gen.glassesMode ? 'on' : 'off'} · saved to generated/`
+    if (gen.phase === 'recording') return wrap(`Say what to draw, then tap to send.\nDouble tap pauses; a swipe then discards it.\n\nOn ${gen.label}. ${mode}`)
+    if (gen.phase === 'sending') return wrap(`Sending your brief to ${gen.label}…\n\n${mode}`)
+    if (gen.blocked) return wrap(`Waiting for an approval in T3: answer it on your phone or computer.\n\n${mode}`)
+    return wrap(`Generating on ${gen.label}${gen.model ? ` with ${gen.model}` : ''}…\nIt opens here when it is ready.\n\n${mode}`)
+  }
+
+  private generateStatus(gen: GenerateSession): { text: string; brightness: number } {
+    if (this.recorder.busy || this.hold || this.sending) return this.statusRow(false)
+    if (this.notice) return { text: this.notice, brightness: BRIGHT }
+    if (gen.phase === 'recording') return { text: '● opening mic…', brightness: BRIGHT }
+    if (gen.phase === 'sending') return { text: `${spinner(this.tick)} sending · double tap: cancel`, brightness: BRIGHT }
+    if (gen.phase === 'waiting') {
+      const elapsed = Date.now() - gen.startedAt
+      const what = elapsed >= GENERATE_SLOW_MS ? 'still generating' : 'generating'
+      return { text: `${spinner(this.tick)} ${what} ${Math.floor(elapsed / 1000)}s / ${Math.round(GENERATE_TIMEOUT_MS / 1000)}s · double tap: cancel`, brightness: BRIGHT }
+    }
+    return { text: 'double tap: back', brightness: DIM }
+  }
+
+  private generateMenu(gen: GenerateSession): Array<[number, string]> {
+    if (this.hold || (this.latched && this.recorder.busy)) return this.voiceMenu()
+    if (gen.phase === 'sending' || gen.phase === 'waiting') return [[MENU_GEN_STOP, 'Stop waiting']]
+    return [[MENU_GEN_STOP, 'Back']]
+  }
+
+  /** The generate screen: what is happening, then the status row with the elapsed time. */
+  private renderGenerate() {
+    const gen = this.gen
+    if (!gen) return
+    const lines = this.generateLines(gen).slice(0, PAGE_ROWS)
+    const status = this.generateStatus(gen)
+    return this.draw(`generate:${gen.run}:${gen.phase}`, [
+      { slot: 'head', x: 0, y: rowY(0), w: FULL_W, h: rowsH(1), text: fitWidth(`${MEDIA_MARK} Generate picture`, FULL_W - 8), brightness: BRIGHT },
+      { slot: 'body', x: 0, y: rowY(1), w: FULL_W, h: rowsH(PAGE_ROWS), text: lines.map(l => clipWidth(l, FULL_W - 6)).join('\n'), brightness: MID },
+      { slot: 'status', x: 0, y: rowY(1 + PAGE_ROWS), w: FULL_W, h: rowsH(1), text: fitWidth(status.text, FULL_W - 4), brightness: status.brightness },
+    ], this.generateMenu(gen))
   }
 
   /** The time of day at the right end of the header row, or nothing (and no reserved width) when hidden. */
@@ -2302,13 +2584,16 @@ export class GlassesController {
     const onPage = this.screen === 'list' && this.page !== null && isThreadPage(this.page)
     // On a picture only to ask about it (Ask about it / Ask council in its menu).
     const asking = this.askShowing()?.phase === 'recording' ? this.ask : null
-    if ((this.screen !== 'thread' && this.screen !== 'compose' && this.screen !== 'answer' && !onPage && !asking) || this.sending) return
+    // On the generate screen only for its brief.
+    const generating = this.screen === 'generate' && this.gen?.phase === 'recording' ? this.gen : null
+    if ((this.screen !== 'thread' && this.screen !== 'compose' && this.screen !== 'answer' && !onPage && !asking && !generating) || this.sending) return
     if (this.recorder.busy && !this.recorder.paused) return
     const resuming = this.recorder.paused
     // Open the request socket now so sending on release doesn't wait for a handshake.
     const pageMeta = onPage ? this.threadPage(this.page!) : undefined
     const target = this.screen === 'compose' ? this.fleet.defaultMachine
       : asking ? this.fleet.machine(asking.machineId)
+      : generating ? this.fleet.machine(generating.machineId)
       : pageMeta ? this.fleet.machine(pageMeta.machineId) : this.current && this.machineOf(this.current)
     target?.warm()
     this.clearNotice()
@@ -2327,10 +2612,10 @@ export class GlassesController {
     // A Snap & Ask photo goes with this recording or not at all.
     const photo = this.photo
     // Released while the mic was still opening: the question is taken once it opens (startRecording).
-    if (!recording) { this.photo = null; if (!this.recorder.busy) this.endAskRecording(); return this.refresh() }
+    if (!recording) { this.photo = null; if (!this.recorder.busy) { this.endAskRecording(); this.endGenerateRecording() } return this.refresh() }
     // Nothing is uploaded unless it is audible speech.
     const problem = audioProblem(recording.pcm)
-    if (problem) { this.photo = null; this.endAskRecording(); return this.showNotice(AUDIO_PROBLEM_TEXT[problem]) }
+    if (problem) { this.photo = null; this.endAskRecording(); this.endGenerateRecording(); return this.showNotice(AUDIO_PROBLEM_TEXT[problem]) }
     const ms = durationMs(recording.pcm)
     if (photo && this.snapOrigin() !== photo.dest.screen) {
       this.photo = null
@@ -2354,6 +2639,7 @@ export class GlassesController {
     if (!target) return this.showNotice('This thread is no longer available.')
     this.queued = target
     if (target.kind === 'ask') { target.ask.phase = 'sending'; void this.refresh() }
+    if (target.kind === 'generate') { target.gen.phase = 'sending'; void this.refresh() }
     try {
       await this.deliver(target, wav, ms, photo ?? undefined)
     } finally {
@@ -2379,6 +2665,7 @@ export class GlassesController {
         this.cancelledAt = Date.now()
         this.photo = null
         if (target.kind === 'ask' && this.ask === target.ask) this.ask = null
+        if (target.kind === 'generate' && this.gen === target.gen) this.leaveGenerate()
         return this.showNotice(result === 'expired' ? `${photo ? 'Photo and voice' : 'Voice message'} discarded (no action).` : 'Cancelled. Nothing was sent.', 3000)
       }
     }
@@ -2399,6 +2686,7 @@ export class GlassesController {
       if (target.kind === 'new') await this.sendNewThread(target, wav, photo, stillValid)
       else if (target.kind === 'page') await this.sendToPage(target.page, wav)
       else if (target.kind === 'ask') await this.sendAsk(target.ask, wav)
+      else if (target.kind === 'generate') await this.sendGenerate(target.gen, wav)
       else await this.sendReply(target, wav, ms, photo, stillValid)
     } catch (error) {
       this.sending = false
@@ -2412,6 +2700,10 @@ export class GlassesController {
 
   /** Where a voice message recorded on this screen goes, or null if there is nowhere to send it. */
   private voiceTarget(): VoiceTarget | null {
+    if (this.screen === 'generate') {
+      const gen = this.gen
+      return gen?.phase === 'recording' ? { kind: 'generate', machineId: gen.machineId, gen } : null
+    }
     if (this.screen === 'media') {
       const ask = this.askShowing()
       return ask?.phase === 'recording' ? { kind: 'ask', machineId: ask.machineId, ask } : null
@@ -2519,6 +2811,7 @@ export class GlassesController {
     this.latched = false
     this.photo = null
     this.endAskRecording()
+    this.endGenerateRecording()
     await this.recorder.cancel()
     if (reason) await this.showNotice(reason, 2500)
     else await this.refresh()
@@ -2549,6 +2842,7 @@ export class GlassesController {
       this.hold?.cancel()
       if (this.snapping) this.abandonSnap()
       this.stopAsk()
+      this.stopGenerate()
       void this.cancelRecording()
       return
     }
@@ -2573,6 +2867,10 @@ export class GlassesController {
         void this.toggleSelectedTask()
       } else if (item === MENU_PAGE_REFRESH) {
         void this.refreshThreadPage()
+      } else if (item === MENU_GENERATE) {
+        if (this.screen === 'list') void this.startGenerate('list')
+      } else if (item === MENU_GEN_STOP) {
+        if (this.screen === 'generate' && this.gen) this.backFromGenerate(this.gen)
       } else if (item === MENU_ASK_BACK) {
         const ask = this.askShowing()
         if (ask) this.backFromAsk(ask)
@@ -2637,6 +2935,7 @@ export class GlassesController {
       if (this.recorder.recording || (this.recorder.busy && !this.recorder.paused)) void this.pauseRecording()
       else if (this.recorder.paused) return
       else if (this.screen === 'answer') void this.closeAnswer()
+      else if (this.screen === 'generate') { if (this.gen) this.backFromGenerate(this.gen); else this.leaveGenerate(true) }
       else if (this.screen === 'media') {
         const ask = this.askShowing()
         if (ask) this.backFromAsk(ask)

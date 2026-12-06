@@ -66,6 +66,11 @@ describe('settings', () => {
     expect(normalizeSettings({}).perModelLimits).toBe(true)
     expect(normalizeSettings({ perModelLimits: false }).perModelLimits).toBe(false)
     expect(normalizeSettings({ perModelLimits: 'no' }).perModelLimits).toBe(true)
+    expect(normalizeSettings({}).generateMachine).toBe('')
+    expect(normalizeSettings({ generateMachine: 'env-nas' }).generateMachine).toBe('env-nas')
+    expect(normalizeSettings({ generateMachine: 3 }).generateMachine).toBe('')
+    expect(normalizeSettings({}).generateGlassesMode).toBe(true)
+    expect(normalizeSettings({ generateGlassesMode: false }).generateGlassesMode).toBe(false)
   })
   it('defaults to comfortable density and keeps compact', () => {
     expect(normalizeSettings({}).density).toBe('comfortable')

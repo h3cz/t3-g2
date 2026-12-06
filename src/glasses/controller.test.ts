@@ -685,7 +685,7 @@ describe('pictures in a thread', () => {
     await vi.advanceTimersByTimeAsync(50)
     const menuOf = () => (g.pages.at(-1)?.menuObject?.menuItems ?? []).map(i => [i.itemID, i.itemName] as const)
     // The fake decoder's ramp is detected as a photo.
-    expect(menuOf().map(([, name]) => name)).toEqual(['● Auto (photo)', 'Diagram', 'Screenshot', 'Photo', 'Invert: off', 'Regions', 'Ask about it', 'Read text'])
+    expect(menuOf().map(([, name]) => name)).toEqual(['● Auto (photo)', 'Diagram', 'Screenshot', 'Photo', 'Invert: off', 'Regions', 'Ask about it', 'Read text', 'Generate picture'])
     expect(g.peek.sent.get('side')).toContain('photo')
     expect(g.pushed).toHaveBeenCalledTimes(4)
     const id = (name: string) => menuOf().find(([, n]) => n?.endsWith(name))![0]!
@@ -1402,6 +1402,314 @@ describe('pictures in a thread', () => {
       expect(viewerPeek(g).ask).toBeNull()
       expect(g.peek.screen).toBe('media')
     })
+  })
+})
+
+describe('Generate picture: a spoken brief, a Codex thread, and the picture opens', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  const at = '2026-12-05T10:00:00.000Z'
+  const MENU_GENERATE = 17
+  const fakeDecode = async (_bytes: Uint8Array, _mime: string, box: { w: number; h: number }) => {
+    const w = Math.min(box.w, 400)
+    const h = Math.min(box.h, 200)
+    return { w, h, data: Uint8Array.from({ length: w * h * 4 }, (_, i) => (i % 4 === 3 ? 255 : (Math.floor(i / 4) % w) * 255 / w)) }
+  }
+  const CODEX = Promise.resolve<ServerConfig>({
+    models: [{ instanceId: 'claudeAgent', provider: 'Claude', slug: 'opus', name: 'Opus' }, { instanceId: 'codex', provider: 'Codex', slug: 'gpt-img', name: 'GPT' }],
+    defaultModel: { instanceId: 'claudeAgent', model: 'opus' }, defaultRuntimeMode: null,
+  })
+  const replied = (text: string): ThreadLive => ({
+    ...emptyLive(), sequence: 2,
+    messages: [{ id: 'q', role: 'user', text: 'brief', streaming: false, createdAt: at }, { id: 'r', role: 'assistant', text, streaming: false, createdAt: at }],
+  })
+  const menuOf = (g: ReturnType<typeof setup>) => (g.pages.at(-1)?.menuObject?.menuItems ?? []).map(i => [i.itemID!, i.itemName!] as const)
+  const genPeek = (g: ReturnType<typeof setup>) => g.controller as unknown as {
+    gen: { phase: string; machineId: string } | null
+    viewer: { threadId: string; items: Array<{ key: string; source: MediaSource }>; choices: Map<string, { kind: string }> } | null
+  }
+
+  /** On the thread list, with the started thread followed through `live` and Codex offered by m1. */
+  async function onList(config: Promise<ServerConfig> | undefined = CODEX) {
+    const g = setup()
+    g.peek.decodeImage = fakeDecode
+    if (config) g.configs.m1 = config
+    const live: Record<string, (live: ThreadLive) => void> = {}
+    const closed: string[] = []
+    for (const m of Object.values(g.machines)) {
+      m.openThread = (threadId: string, onLive: (live: ThreadLive) => void) => {
+        live[threadId] = onLive
+        return { close() { closed.push(threadId) } }
+      }
+    }
+    g.launch.mockImplementation(async () => 'gen-1')
+    await g.start()
+    await vi.advanceTimersByTimeAsync(400)
+    expect(g.peek.screen).toBe('list')
+    return { g, live, closed }
+  }
+
+  /** Generate picture from the list menu: speak, tap, then the grace period runs out. */
+  async function brief(g: ReturnType<typeof setup>) {
+    await g.input.menu(MENU_GENERATE)
+    await g.input.audio()
+    expect(g.peek.screen).toBe('generate')
+    expect(g.peek.sent.get('status')).toContain('● REC')
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(3500)
+  }
+
+  it('is in the list menu; the brief goes to a Codex thread with the glasses prompt, and the picture opens drawn as a diagram', async () => {
+    const { g, live } = await onList()
+    expect(menuOf(g).map(([, name]) => name)).toContain('Generate picture')
+    await g.input.menu(MENU_GENERATE)
+    expect(g.peek.sent.get('head')).toContain('Generate picture')
+    expect(g.peek.sent.get('body')).toContain('Say what to draw')
+    await brief(g)
+
+    expect(g.launch).toHaveBeenCalledTimes(1)
+    const [machineId, input] = g.launch.mock.calls[0] as unknown as [string, { text: string; title: string; attachment?: { mimeType: string }; settings: { projectId: string; instanceId: string; model: string } }]
+    expect(machineId).toBe('m1')
+    expect(`${input.settings.instanceId}/${input.settings.model}`).toBe('codex/gpt-img')
+    expect(input.attachment?.mimeType).toBe('audio/wav')
+    expect(input.text).toContain('image_generation')
+    expect(input.text).toContain('./generated/')
+    expect(input.text).toContain('Glasses mode')
+    expect(input.text).toContain('.svg') // the fallback when a raster cannot be saved
+    expect(input.title).toContain('Glasses picture')
+    expect(g.peek.sent.get('status')).toContain('generating')
+    expect(g.peek.sent.get('status')).toContain('double tap: cancel')
+
+    live['gen-1'](replied('Here it is.\n\n![harbor](generated/harbor.png)'))
+    await vi.advanceTimersByTimeAsync(100)
+    expect(g.peek.screen).toBe('media')
+    const viewer = genPeek(g).viewer!
+    expect(viewer.threadId).toBe('gen-1')
+    expect(viewer.items[0].source).toEqual({ type: 'path', path: 'generated/harbor.png' })
+    expect(viewer.choices.get(viewer.items[0].key)).toMatchObject({ kind: 'diagram' })
+    expect(g.media).toHaveBeenCalledWith('m1', 'gen-1', { type: 'path', path: 'generated/harbor.png' }, expect.anything())
+    expect(g.peek.sent.get('head')).toContain('harbor')
+    expect(genPeek(g).gen).toBeNull()
+    // The usual viewer: a tap zooms in.
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    expect((g.controller as unknown as { viewer: { zoom: unknown } }).viewer.zoom).not.toBeNull()
+    await g.input.doubleTap()
+    await g.input.doubleTap()
+    expect(g.peek.screen).toBe('list')
+  })
+
+  it('with Glasses mode off the prompt leaves it out, and without a Codex model the saved model is used', async () => {
+    const { g } = await onList(Promise.resolve<ServerConfig>({ models: [{ instanceId: 'claudeAgent', provider: 'Claude', slug: 'opus', name: 'Opus' }], defaultModel: { instanceId: 'claudeAgent', model: 'opus' }, defaultRuntimeMode: null }))
+    g.state.settings = { ...g.state.settings, generateGlassesMode: false }
+    await brief(g)
+    const input = g.launch.mock.calls[0][1] as unknown as { text: string; settings: { instanceId: string; model: string } }
+    expect(input.text).not.toContain('Glasses mode')
+    expect(input.settings.instanceId).toBe('')
+  })
+
+  it('the machine setting picks where it runs', async () => {
+    const { g } = await onList()
+    g.pairSecond()
+    g.state.settings = { ...g.state.settings, generateMachine: 'm2' }
+    await brief(g)
+    expect(g.launch.mock.calls[0][0]).toBe('m2')
+    expect(g.launch.mock.calls[0][1].settings.projectId).toBe('scratch') // the saved project is on m1
+  })
+
+  it('double tap while waiting stops: back to the list, the thread is let go, and a late picture is ignored', async () => {
+    const { g, live, closed } = await onList()
+    await brief(g)
+    await g.input.doubleTap()
+    expect(g.peek.screen).toBe('list')
+    expect(closed).toEqual(['gen-1'])
+    expect(g.peek.notice).toContain('Stopped waiting')
+    live['gen-1'](replied('![late](generated/late.png)'))
+    await vi.advanceTimersByTimeAsync(100)
+    expect(g.peek.screen).toBe('list')
+    expect(g.media).not.toHaveBeenCalled()
+  })
+
+  it('Stop waiting in the menu does the same', async () => {
+    const { g } = await onList()
+    await brief(g)
+    expect(menuOf(g).map(([, name]) => name)).toEqual(['Stop waiting'])
+    await g.input.menu(menuOf(g)[0][0])
+    expect(g.peek.screen).toBe('list')
+    expect(genPeek(g).gen).toBeNull()
+  })
+
+  it('cancelling the brief in its grace period starts nothing and goes back', async () => {
+    const { g } = await onList()
+    await g.input.menu(MENU_GENERATE)
+    await g.input.audio()
+    await g.input.tap()
+    expect(g.peek.sent.get('status')).toContain('sending in')
+    await g.input.tap()
+    await g.input.longPress()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(g.launch).not.toHaveBeenCalled()
+    expect(g.peek.screen).toBe('list')
+  })
+
+  it('a brief discarded while paused starts nothing', async () => {
+    const { g } = await onList()
+    await g.input.menu(MENU_GENERATE)
+    await g.input.audio()
+    await g.input.doubleTap() // pause
+    await g.input.swipe() // discard
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(g.launch).not.toHaveBeenCalled()
+    expect(g.peek.screen).toBe('list')
+  })
+
+  it('a finished reply with no picture says so (once the thread is known to be idle)', async () => {
+    const { g, live } = await onList()
+    g.threads.set('gen-1', { ...threadOf('gen-1', 'Glasses picture'), status: 'idle' })
+    await brief(g)
+    live['gen-1'](replied('I could not make that.'))
+    await vi.advanceTimersByTimeAsync(400)
+    expect(genPeek(g).gen).toMatchObject({ phase: 'failed' })
+    expect(g.peek.sent.get('body')).toContain('no picture')
+    expect(g.peek.sent.get('body')).toContain('I could not make that.')
+    await g.input.doubleTap()
+    expect(g.peek.screen).toBe('list')
+  })
+
+  it('an SVG the agent drew instead opens like any picture', async () => {
+    const { g, live } = await onList()
+    await brief(g)
+    live['gen-1'](replied('![boat](generated/boat.svg)'))
+    await vi.advanceTimersByTimeAsync(100)
+    expect(g.peek.screen).toBe('media')
+    expect(genPeek(g).viewer!.items[0].source).toEqual({ type: 'path', path: 'generated/boat.svg' })
+  })
+
+  it('a reply while the thread is still busy is not taken yet', async () => {
+    const { g, live } = await onList()
+    g.threads.set('gen-1', { ...threadOf('gen-1', 'Glasses picture'), status: 'running' })
+    await brief(g)
+    live['gen-1'](replied('![x](generated/x.png)'))
+    await vi.advanceTimersByTimeAsync(400)
+    expect(genPeek(g).gen).toMatchObject({ phase: 'waiting' })
+    g.threads.set('gen-1', { ...threadOf('gen-1', 'Glasses picture'), status: 'idle' })
+    await g.emit()
+    expect(g.peek.screen).toBe('media')
+  })
+
+  it('opening a thread from the phone while it generates stops it: the picture never takes over that screen', async () => {
+    const { g, live, closed } = await onList()
+    await brief(g)
+    await g.openFromPhone('a')
+    expect(g.peek.screen).toBe('thread')
+    expect(genPeek(g).gen).toBeNull()
+    expect(closed).toEqual(['gen-1'])
+    live['gen-1'](replied('![late](generated/late.png)'))
+    await vi.advanceTimersByTimeAsync(100)
+    expect(g.peek.screen).toBe('thread')
+  })
+
+  it('a machine paired again while the launch is in flight: the session stays failed and the new thread is not followed', async () => {
+    const { g, closed } = await onList()
+    let finish!: (id: string) => void
+    g.launch.mockImplementation(() => new Promise<string>(resolve => { finish = resolve }))
+    await g.input.menu(MENU_GENERATE)
+    await g.input.audio()
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(3500)
+    expect(genPeek(g).gen).toMatchObject({ phase: 'sending' })
+    g.machines.m1.session = { ...g.machines.m1.session, accessToken: 'other' }
+    await g.emit()
+    expect(genPeek(g).gen).toMatchObject({ phase: 'failed' })
+    finish('gen-1')
+    await vi.advanceTimersByTimeAsync(50)
+    expect(genPeek(g).gen).toMatchObject({ phase: 'failed' })
+    expect(closed).toEqual([])
+  })
+
+  it('unpairing every machine drops it', async () => {
+    const { g } = await onList()
+    await brief(g)
+    g.state.phase = 'unpaired'
+    await g.emit()
+    expect(genPeek(g).gen).toBeNull()
+  })
+
+  it('an agent stopped on an approval is shown while waiting', async () => {
+    const { g, live } = await onList()
+    await brief(g)
+    live['gen-1']({ ...emptyLive(), sequence: 2, requests: [{ kind: 'approval', requestId: '1', itemId: 'i', what: 'Write a file?', detail: '', options: [] }] })
+    await vi.advanceTimersByTimeAsync(400)
+    expect(g.peek.sent.get('body')).toContain('Waiting for an approval in T3')
+  })
+
+  it('with no picture in time the wait ends with a message', async () => {
+    const { g, closed } = await onList()
+    await brief(g)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(g.peek.sent.get('status')).toContain('still generating')
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(genPeek(g).gen).toMatchObject({ phase: 'failed' })
+    expect(g.peek.sent.get('body')).toContain('No picture after 5 min')
+    expect(closed).toEqual(['gen-1'])
+  })
+
+  it('a read-only pairing gets a clear message, and nothing is started', async () => {
+    const { g } = await onList()
+    g.state.machines[0].canOperate = false
+    await g.input.menu(MENU_GENERATE)
+    await vi.advanceTimersByTimeAsync(50)
+    expect(g.peek.sent.get('body')).toContain('orchestration:operate')
+    expect(g.launch).not.toHaveBeenCalled()
+    await g.input.doubleTap()
+    expect(g.peek.screen).toBe('list')
+  })
+
+  it('unpairing the machine while waiting stops with a message', async () => {
+    const { g, closed } = await onList()
+    await brief(g)
+    g.machines.m1.session = { ...g.machines.m1.session, accessToken: 'other' }
+    await g.emit()
+    expect(genPeek(g).gen).toMatchObject({ phase: 'failed' })
+    expect(closed).toEqual(['gen-1'])
+  })
+
+  it('from the picture menu: started in the picture\'s project, and cancelling goes back to the picture', async () => {
+    const { g, live } = await onList()
+    g.chats.a = [{ id: 'm', role: 'assistant', text: 'Chart', streaming: false, createdAt: at, attachments: [{ type: 'image', id: 'att-1', name: 'chart.png', mimeType: 'image/png' }] }]
+    g.machines.m1.openThread = (threadId: string, onLive: (live: ThreadLive) => void) => {
+      if (g.chats[threadId]) queueMicrotask(() => onLive({ ...emptyLive(), sequence: 1, messages: g.chats[threadId] }))
+      live[threadId] = onLive
+      return { close() {} }
+    }
+    ;(g.machines.m1 as unknown as { projectOf: (id: string) => string | undefined }).projectOf = (threadId: string) => (threadId === 'a' ? 'p1' : undefined)
+    await g.openFromPhone('a')
+    await vi.advanceTimersByTimeAsync(400)
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(g.peek.screen).toBe('media')
+    const item = menuOf(g).find(([, name]) => name === 'Generate picture')
+    expect(item).toBeDefined()
+    await g.input.menu(item![0])
+    await g.input.audio()
+    await g.input.doubleTap() // pause
+    await g.input.swipe() // discard
+    await vi.advanceTimersByTimeAsync(100)
+    expect(g.peek.screen).toBe('media')
+    expect(genPeek(g).viewer!.threadId).toBe('a') // the picture it was started on
+    expect(g.peek.sent.get('head')).toContain('Recording discarded.')
+
+    await g.input.menu(item![0])
+    await g.input.audio()
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(3500)
+    expect(g.launch.mock.calls[0][1].settings.projectId).toBe('p1')
+    live['gen-1'](replied('![new](generated/new.png)'))
+    await vi.advanceTimersByTimeAsync(100)
+    expect(genPeek(g).viewer!.threadId).toBe('gen-1')
+    await g.input.doubleTap()
+    expect(g.peek.screen).toBe('thread') // closing the new picture goes back to the thread it was started from
   })
 })
 

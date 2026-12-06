@@ -7,8 +7,8 @@ const bytes = (s: string) => new TextEncoder().encode(s).length
 
 describe('the picture menu', () => {
   it('fits the firmware: at most 10 items of at most 32 bytes, ids in its own range', () => {
-    const menu = mediaMenu(info(), { regions: false, council: true })
-    expect(menu.length).toBeLessThanOrEqual(MEDIA_MENU_MAX)
+    const menu = mediaMenu(info(), { regions: false, council: true, generate: true })
+    expect(menu.length).toBe(MEDIA_MENU_MAX)
     for (const [id, label] of menu) {
       expect(id).toBeGreaterThanOrEqual(MENU_MEDIA)
       expect(id).toBeLessThan(MENU_MEDIA + MEDIA_MENU_MAX)
@@ -50,5 +50,13 @@ describe('the picture menu', () => {
     expect(mediaMenuAction(id('Ask council (A/B)'), AUTO)).toEqual({ type: 'ask', mode: 'council' })
     // The ids do not move when the council item is left out.
     expect(plain.find(([, l]) => l === 'Read text')![0]).toBe(id('Read text'))
+  })
+
+  it('Generate picture is offered when the view has room for it, and asks for a new picture', () => {
+    expect(mediaMenu(info()).map(([, label]) => label)).not.toContain('Generate picture')
+    const menu = mediaMenu(info(), { regions: false, generate: true })
+    const item = menu.find(([, label]) => label === 'Generate picture')!
+    expect(item).toBeDefined()
+    expect(mediaMenuAction(item[0], AUTO)).toEqual({ type: 'generate' })
   })
 })
