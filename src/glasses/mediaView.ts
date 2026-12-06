@@ -130,21 +130,28 @@ export function checkBeforeDecoding(bytes: Uint8Array, mime: string): void {
  * downscale, which is fast and smooth). Browser only. An SVG is drawn through an image element, which
  * neither runs script nor loads anything, and only after the same check page charts pass.
  */
-export async function decodeToGray(bytes: Uint8Array, mime: string, box: Size): Promise<Gray> {
+export async function decodeToGray(bytes: Uint8Array, mime: string, box: Size, signal?: AbortSignal): Promise<Gray> {
   if (typeof document === 'undefined') throw new Error('Pictures need the phone app.')
+  signal?.throwIfAborted()
   checkBeforeDecoding(bytes, mime)
   if (mime === 'image/svg+xml' && !safeSvg(new TextDecoder().decode(bytes))) throw new Error('This SVG is not shown on the glasses.')
   const blob = new Blob([bytes as BlobPart], { type: mime })
   const url = URL.createObjectURL(blob)
+  const image = new Image()
+  // Aborting drops the image's source, which stops the WebView decoding it.
+  const stop = () => { image.src = '' }
   try {
-    const image = new Image()
     image.decoding = 'async'
     const ok = await new Promise<boolean>(resolve => {
       const timer = setTimeout(() => resolve(false), 10_000)
-      image.onload = () => { clearTimeout(timer); resolve(true) }
-      image.onerror = () => { clearTimeout(timer); resolve(false) }
+      const end = (result: boolean) => { clearTimeout(timer); signal?.removeEventListener('abort', abort); resolve(result) }
+      const abort = () => { stop(); end(false) }
+      signal?.addEventListener('abort', abort, { once: true })
+      image.onload = () => end(true)
+      image.onerror = () => end(false)
       image.src = url
     })
+    signal?.throwIfAborted()
     if (!ok || !image.naturalWidth || !image.naturalHeight) throw new Error('The picture could not be read.')
     const fit = fitWithin({ w: image.naturalWidth, h: image.naturalHeight }, box)
     const canvas = document.createElement('canvas')
@@ -155,14 +162,16 @@ export async function decodeToGray(bytes: Uint8Array, mime: string, box: Size): 
     ctx.imageSmoothingEnabled = true
     ctx.imageSmoothingQuality = 'high'
     ctx.drawImage(image, 0, 0, fit.w, fit.h)
+    signal?.throwIfAborted()
     return toGray(ctx.getImageData(0, 0, fit.w, fit.h).data, fit.w, fit.h)
   } finally {
+    stop()
     URL.revokeObjectURL(url)
   }
 }
 
 /** Turns fetched bytes into what the glasses show. Never throws: failures become a message. */
-export async function present(fetched: FetchedMedia, box: Size, decode = decodeToGray): Promise<Shown> {
+export async function present(fetched: FetchedMedia, box: Size, decode = decodeToGray, signal?: AbortSignal): Promise<Shown> {
   try {
     const mime = sniffMime(fetched.bytes, fetched.mimeType)
     checkBeforeDecoding(fetched.bytes, mime)
@@ -170,7 +179,10 @@ export async function present(fetched: FetchedMedia, box: Size, decode = decodeT
       const lines = htmlOutline(new TextDecoder().decode(fetched.bytes))
       return lines.length ? { kind: 'text', lines } : { kind: 'error', message: OPEN_ON_PHONE }
     }
-    return { kind: 'image', prepared: prepareForGlasses(await decode(fetched.bytes, mime, box), box) }
+    signal?.throwIfAborted()
+    const gray = await decode(fetched.bytes, mime, box, signal)
+    signal?.throwIfAborted()
+    return { kind: 'image', prepared: prepareForGlasses(gray, box) }
   } catch (error) {
     return { kind: 'error', message: error instanceof Error ? error.message : 'Could not show this.' }
   }
@@ -201,6 +213,8 @@ export class MediaLoader {
   private active: { key: string; controller: AbortController; done: (shown: Shown) => void } | null = null
   private next: { media: Media; done: (shown: Shown) => void } | null = null
   private busy = false
+  /** The decode still running, if any: the next one waits for it, so two big pictures never decode at once. */
+  private decoding: Promise<unknown> | null = null
 
   constructor(
     private readonly fetch: (media: Media, signal: AbortSignal) => Promise<FetchedMedia>,
@@ -248,7 +262,15 @@ export class MediaLoader {
       else signal.addEventListener('abort', fail, { once: true })
     })
     aborted.catch(() => {})
-    const work = (async () => present(await this.fetch(media, signal), this.box, this.decode))()
+    const work = (async () => {
+      const fetched = await this.fetch(media, signal)
+      // A download that finishes after it was superseded never reaches the decoder.
+      signal.throwIfAborted()
+      const decoding = present(fetched, this.box, this.decode, signal)
+      this.decoding = decoding
+      void decoding.finally(() => { if (this.decoding === decoding) this.decoding = null })
+      return decoding
+    })()
     work.catch(() => {})
     return Promise.race([work, aborted])
   }
@@ -265,6 +287,13 @@ export class MediaLoader {
           const controller = new AbortController()
           const active = { key: media.key, controller, done }
           this.active = active
+          // Its decoding was aborted; wait (bounded) for it to stop before starting another.
+          if (this.decoding) {
+            let wait: ReturnType<typeof setTimeout> | undefined
+            await Promise.race([this.decoding, new Promise(resolve => { wait = setTimeout(resolve, this.deadlineMs) })])
+            clearTimeout(wait)
+          }
+          if (this.next) { this.active = null; continue } // replaced while waiting
           const timer = setTimeout(() => controller.abort(new Error(TOO_SLOW)), this.deadlineMs)
           try { shown = await this.load(media, controller.signal) } catch (error) {
             if (controller.signal.reason instanceof Dropped) { await new Promise(resolve => setTimeout(resolve, SETTLE_MS)); continue }

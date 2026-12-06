@@ -1047,7 +1047,7 @@ export class GlassesController {
     const machine = viewer && this.fleet.machine(viewer.machineId)
     if (!viewer || !machine || this.pairingOf(viewer.machineId) !== viewer.pairing) return Promise.reject(new Error('The thread is no longer open.'))
     return machine.media(viewer.threadId, media.source, signal)
-  }, MEDIA_BOX, (bytes, mime, box) => this.decodeImage(bytes, mime, box))
+  }, MEDIA_BOX, (bytes, mime, box, signal) => this.decodeImage(bytes, mime, box, signal))
 
   /**
    * Which pairing a machine id currently stands for. Re-pairing can keep the id but not the session, so

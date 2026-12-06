@@ -174,4 +174,43 @@ describe('MediaLoader aborts', () => {
     loader.clear()
     expect(loader.cached(image('a'))).toBeNull()
   })
+
+  it('a download that finishes after it was superseded is never decoded', async () => {
+    let release: (() => void) | undefined
+    const fetch = vi.fn()
+      .mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(png()) })) // ignores the signal
+      .mockImplementation(async () => png())
+    const decoded: string[] = []
+    const spy = vi.fn(async (bytes: Uint8Array, mime: string, box: { w: number; h: number }) => { decoded.push(String(fetch.mock.calls.length)); return decode(bytes, mime, box) })
+    const loader = new MediaLoader(fetch, BOX, spy)
+    const done = vi.fn()
+    loader.request(image('a'), done)
+    loader.request(image('b'), shown => done('b', shown.kind))
+    release?.()
+    await vi.waitFor(() => expect(done).toHaveBeenCalledWith('b', 'image'), { timeout: SETTLE_MS * 4 })
+    expect(spy).toHaveBeenCalledTimes(1)
+  })
+
+  it('never decodes two pictures at once: a superseded decode is aborted and finishes first', async () => {
+    let running = 0
+    let most = 0
+    const signals: AbortSignal[] = []
+    const slow = vi.fn((_b: Uint8Array, _m: string, _box: { w: number; h: number }, signal?: AbortSignal) => {
+      running++
+      most = Math.max(most, running)
+      if (signal) signals.push(signal)
+      // Stops a little after its abort, the way a real decoder winds down.
+      return new Promise<never>((_, reject) => signal?.addEventListener('abort', () => setTimeout(() => { running--; reject(signal.reason) }, 50), { once: true }))
+    })
+    const fast = vi.fn(async (bytes: Uint8Array, mime: string, box: { w: number; h: number }) => { running++; most = Math.max(most, running); running--; return decode(bytes, mime, box) })
+    const decoder = vi.fn((b: Uint8Array, m: string, box: { w: number; h: number }, signal?: AbortSignal) => decoder.mock.calls.length === 1 ? slow(b, m, box, signal) : fast(b, m, box))
+    const loader = new MediaLoader(async () => png(), BOX, decoder)
+    const done = vi.fn()
+    loader.request(image('a'), done)
+    await vi.waitFor(() => expect(slow).toHaveBeenCalled())
+    loader.request(image('b'), shown => done('b', shown.kind))
+    expect(signals[0].aborted).toBe(true)
+    await vi.waitFor(() => expect(done).toHaveBeenCalledWith('b', 'image'), { timeout: SETTLE_MS * 4 })
+    expect(most).toBe(1)
+  })
 })
