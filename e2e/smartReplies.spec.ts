@@ -42,7 +42,8 @@ test('a choice question offers each alternative; picking one sends it to the thr
 
   await glasses.menu(MENU_SMART + 2)
   await glasses.expectText('status', '● sent: Both')
-  expect(sentTexts(t3)).toEqual([expect.objectContaining({ threadId: 'themes', text: 'Both' })])
+  // What is sent keeps the agent's own words; only the menu label is capitalised.
+  expect(sentTexts(t3)).toEqual([expect.objectContaining({ threadId: 'themes', text: 'both' })])
 })
 
 test('an offer gives "Yes, do it" and "No"; the sent text can say more than the label', async ({ page, glasses, t3 }) => {
@@ -67,4 +68,23 @@ test('with nothing to answer, only the fixed quick replies show, and they still 
   await glasses.menu(MENU_QUICK)
   await glasses.expectText('status', '● sent: Continue')
   expect(sentTexts(t3)).toEqual([expect.objectContaining({ threadId: 'done', text: 'Continue' })])
+})
+
+test('a newer reply replaces the suggestions on the glasses; a pick sends the newer answer', async ({ page, glasses, t3 }) => {
+  await pairOnPhone(page, THEMES)
+  await page.getByText('Open the PR').click()
+  await glasses.expectText('head', 'Open the PR')
+  await expect.poll(() => menu(page)).toEqual(expect.arrayContaining(['▷ Yes, do it', '▷ No']))
+
+  await expect.poll(() => t3.watching(THEMES.origin, 'pr')).toBe(true)
+  t3.pushMessage(THEMES.origin, 'pr', { id: 'pr-u2', role: 'user', text: 'which branch?' })
+  t3.pushMessage(THEMES.origin, 'pr', { id: 'pr-m2', role: 'assistant', text: 'Should I target main or the release branch?' })
+  await glasses.expectText('body', 'the release branch?')
+  await expect.poll(() => menu(page)).toEqual(expect.arrayContaining(['▷ Target main', '▷ The release branch']))
+  const items = await menu(page)
+  expect(items.some(item => item.includes('Yes, do it'))).toBe(false)
+
+  await glasses.menu(MENU_SMART + 1)
+  await glasses.expectText('status', '● sent: The release branch')
+  expect(sentTexts(t3)).toEqual([expect.objectContaining({ threadId: 'pr', text: 'the release branch' })])
 })

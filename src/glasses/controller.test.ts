@@ -155,7 +155,7 @@ function setup(sendDelay = 3) {
     audio: () => send({ audioEvent: { audioPcm: speech() } } as EvenHubEvent),
   }
   return {
-    controller, peek, threads, sendVoice, launch, input, send, state, configs, chats, media, pushed, pages, machines, phone,
+    controller, peek, threads, sendVoice, launch, input, send, state, configs, chats, media, pushed, pages, machines, phone, bridge,
     /** The fleet announces a change (a pairing added, replaced or removed). */
     emit: () => { subscriber(state); return vi.advanceTimersByTimeAsync(0) },
     /** Pairs the second machine too, so the compose screen offers a machine picker. */
@@ -2438,15 +2438,60 @@ describe('smart quick replies: answers suggested from the agent\'s last message'
     expect(names(g)).toContain('▷ Yes, do it')
   })
 
-  it('a suggestion for an older message is not sent once a newer one arrived', async () => {
+  it('a click while a newer page is still on its way sends nothing, not the newer suggestion in the same place', async () => {
     const { g, sendText, update } = await openA([agent('a1', 'Want me to open a PR?')])
-    const shown = { ...(g.controller as unknown as { smartShown: unknown }) }.smartShown
-    // A newer reply lands; the menu the user is looking at could still be the old one.
-    await update({ messages: [agent('a1', 'Want me to open a PR?'), user('u2', 'hmm'), agent('a2', 'Ready to ship?')] })
-    ;(g.controller as unknown as { smartShown: unknown }).smartShown = shown
+    expect(names(g)).toContain('▷ Yes, do it')
+    // The next page takes a while over BLE: the glasses still show "Yes, do it" / "No".
+    let land: () => void = () => {}
+    g.bridge.rebuildPageContainer = page => new Promise<boolean>(resolve => { land = () => { g.pages.push(page); resolve(true) } })
+    await update({ messages: [agent('a1', 'Want me to open a PR?'), user('u2', 'hmm'), agent('a2', 'Should I use React or Vue?')] })
     await g.input.menu(MENU_SMART)
     expect(sendText).not.toHaveBeenCalled()
     expect(g.peek.notice).toBe('That suggestion is out of date. Nothing sent.')
+    // Once the new page is up, its first item sends what it shows.
+    land()
+    await vi.advanceTimersByTimeAsync(400)
+    land()
+    await vi.advanceTimersByTimeAsync(400)
+    expect(names(g)).toEqual(expect.arrayContaining(['▷ React', '▷ Vue']))
+    await g.input.menu(MENU_SMART)
+    expect(sendText.mock.calls.map(c => c[1])).toEqual(['React'])
+  })
+
+  it('when the glasses refuse the newer page, the old menu stays answerable only as out of date', async () => {
+    const { g, sendText, update } = await openA([agent('a1', 'Want me to open a PR?')])
+    const accept = g.bridge.rebuildPageContainer
+    g.bridge.rebuildPageContainer = async () => false
+    await update({ messages: [agent('a1', 'Want me to open a PR?'), user('u2', 'hmm'), agent('a2', 'Should I use React or Vue?')] })
+    expect(names(g)).toContain('▷ Yes, do it')
+    await g.input.menu(MENU_SMART)
+    expect(sendText).not.toHaveBeenCalled()
+    expect(g.peek.notice).toBe('That suggestion is out of date. Nothing sent.')
+    g.bridge.rebuildPageContainer = accept
+    await update({ messages: [agent('a1', 'Want me to open a PR?'), user('u2', 'hmm'), agent('a2', 'Should I use React or Vue?')] })
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(names(g)).toContain('▷ Vue')
+    await g.input.menu(MENU_SMART + 1)
+    expect(sendText.mock.calls.map(c => c[1])).toEqual(['Vue'])
+  })
+
+  it('an edit to the settled message that keeps its length gives new suggestions, and the old ones go out of date', async () => {
+    const { g, sendText, update } = await openA([agent('a1', 'Red or tan?')])
+    expect(names(g)).toEqual(expect.arrayContaining(['▷ Red', '▷ Tan']))
+    await update({ messages: [agent('a1', 'Red or sky?')] })
+    expect(names(g)).toEqual(expect.arrayContaining(['▷ Red', '▷ Sky']))
+    expect(names(g)).not.toContain('▷ Tan')
+    await g.input.menu(MENU_SMART + 1)
+    expect(sendText.mock.calls.map(c => c[1])).toEqual(['sky'])
+  })
+
+  it('a newer message with the very same suggestions keeps the menu, and a click answers the newer one', async () => {
+    const { g, sendText, update } = await openA([agent('a1', 'Ready to ship?')])
+    const before = g.pages.length
+    await update({ messages: [agent('a1', 'Ready to ship?'), user('u2', 'wait'), agent('a2', 'Ready to merge?')] })
+    expect(g.pages.length).toBe(before)
+    await g.input.menu(MENU_SMART)
+    expect(sendText.mock.calls.map(c => c[1])).toEqual(['Yes.'])
   })
 
   it('a suggestion that repeats a fixed reply is not shown twice', async () => {

@@ -28,8 +28,42 @@ describe('choice questions: "A, B, or C?"', () => {
     else expect(smartReplies(text).every(r => r.kind !== 'choice')).toBe(true)
   })
 
-  it('sends the alternative itself', () => {
-    expect(texts('Themes: glasses look, phone colours, or both?')).toEqual(['Glasses look', 'Phone colours', 'Both'])
+  it('sends the alternative itself, as the agent spelled it', () => {
+    expect(texts('Themes: glasses look, phone colours, or both?')).toEqual(['glasses look', 'phone colours', 'both'])
+  })
+
+  it('names keep their case: only plain words are capitalised, and only in the label', () => {
+    expect(smartReplies('Should I use `npm` or `pnpm`?').map(r => r.text)).toEqual(['npm', 'pnpm'])
+    const files = smartReplies('Which file — config.ts or settings.ts?')
+    expect(files.map(r => r.label)).toEqual(['▷ config.ts', '▷ settings.ts'])
+    expect(files.map(r => r.text)).toEqual(['config.ts', 'settings.ts'])
+  })
+
+  it.each([
+    'Is this a bug or expected behavior?',
+    'Is the deploy failing on staging or prod?',
+    'Was it the phone, or did the glasses drop the connection?',
+  ])('an either-or question that does not give pickable answers suggests nothing (not the question, not Yes/No): %s', text => {
+    expect(smartReplies(text)).toEqual([])
+  })
+
+  it('a dash before the alternatives is a label, like a colon', () => {
+    expect(texts('Which one — cached or fetched fresh?')).toEqual(['cached', 'fetched fresh'])
+  })
+
+  it('"did you mean A or B" offers A and B', () => {
+    expect(labels('Did you mean the NAS or the PC?')).toEqual(['The NAS', 'The PC'])
+  })
+
+  it('"should I keep going" keeps its verb', () => {
+    expect(texts('Should I keep going or stop here?')).toEqual(['keep going', 'stop here'])
+  })
+
+  it.each([
+    'Want me to run the tests, or should I just commit?',
+    'Is that OK, or would you rather I revert?',
+  ])('a two-part question is not answered with a bare Yes or No: %s', text => {
+    expect(smartReplies(text).filter(r => r.kind === 'offer' || r.kind === 'yesno')).toEqual([])
   })
 
   it('"or not" is a yes/no question, not a choice', () => {
@@ -130,6 +164,27 @@ describe('yes/no questions', () => {
   })
 })
 
+describe('the reply must end on its question', () => {
+  it('a statement after the question means the reply moved on', () => {
+    expect(smartReplies('Should I deploy or roll back? I already deployed it.')).toEqual([])
+    expect(smartReplies('Want me to open a PR? Never mind, I opened it.')).toEqual([])
+  })
+
+  it('a correction after an option list means the list is no longer asked', () => {
+    expect(smartReplies('Pick one:\n1. Red\n2. Blue\n\nActually, use green.')).toEqual([])
+  })
+
+  it('a later new question wins over an earlier list', () => {
+    expect(labels('Pick one:\n1. Red\n2. Blue\n\nActually, never mind the colour. Want me to ship it?')).toEqual(['Yes, do it', 'No'])
+  })
+
+  it('a nudge, an aside or a recommendation after the question still counts', () => {
+    expect(labels('Want me to open a PR? Let me know.')).toEqual(['Yes, do it', 'No'])
+    expect(labels('Should I use Postgres or SQLite? (Either works here.)')).toEqual(['Postgres', 'SQLite'])
+    expect(labels('Which approach?\n1. Polling\n2. Push\n\nI\'d recommend 2, it saves battery.')).toEqual(['1. Polling', '2. Push'])
+  })
+})
+
 describe('no suggestions', () => {
   it.each([
     'Done. The build is green and the PR is up.',
@@ -170,7 +225,24 @@ describe('labels', () => {
   it('a long label is cut on a word with "…", while the full words are sent', () => {
     const [first] = smartReplies('Themes: the glasses look including fonts and spacing, or both?')
     expect(first.label).toBe('▷ The glasses look…')
-    expect(first.text).toBe('The glasses look including fonts and spacing')
+    expect(first.text).toBe('the glasses look including fonts and spacing')
+  })
+
+  it('a long option is sent whole, however long', () => {
+    const long = `Rewrite ${'the sync layer and its retry queue '.repeat(10)}with 🚀 at the end`
+    const [first] = smartReplies(`Which approach?\n1. ${long}\n2. Patch it`)
+    expect(first.text).toBe(`Go with option 1: ${long.trim()}`)
+  })
+
+  it('a cut label never splits a character made of several code points', () => {
+    const family = '👨‍👩‍👧‍👦'
+    for (const text of [`Which one?\n1. ${family.repeat(8)}\n2. Other`, `Which one?\n1. ${'e\u0301'.repeat(40)}\n2. Other`]) {
+      const [first] = smartReplies(text)
+      expect(bytes(first.label)).toBeLessThanOrEqual(32)
+      const body = first.label.slice(SMART_MARK.length + 3, -1)
+      // Only whole families (or whole accented letters) before the "…".
+      expect(body.length % (text.includes(family) ? family.length : 2)).toBe(0)
+    }
   })
 
   it('smartLabel keeps short text whole', () => {
