@@ -142,6 +142,10 @@ test.describe('two machines', () => {
     await pairOnPhone(page, GAMMA)
     await glasses.expectText('body', 'Gamma chores')
     await pairOnPhone(page, NAS)
+    // Connect only starts the pairing; Auto chooses among the machines paired when the brief starts. NAS has
+    // no threads, so the glasses list does not change: wait for the phone to show it live with operate access
+    // ("Read-only" would be appended otherwise), or the brief races the pairing and goes to Gamma.
+    await expect(page.getByText('nas.test · Connected', { exact: true })).toBeVisible()
     await expect.poll(() => page.evaluate(() => window.__glasses.menu)).toContain('Generate picture')
 
     await brief(glasses)
