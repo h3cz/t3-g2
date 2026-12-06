@@ -97,7 +97,7 @@ export function smartLabel(words: string): string {
 const sentences = (s: string) => tidy(s).split(/(?<=[.!?…])\s+/).filter(Boolean)
 
 /** What may follow the question or list a reply ends on: an aside, a nudge to answer, or a recommendation. */
-const CLOSING = /^(?:\(.*\)[.!]?|(?:let me know|tell me|just say|say the word|happy to|either (?:way|one)|no rush|thanks|your call|whichever|up to you)\b.*|.*\b(?:I(?:'d)? (?:recommend|suggest|lean)|my (?:pick|recommendation|vote)|recommended)\b.*)$/i
+const CLOSING = /^(?:\(.*\)[.!]?|(?:let me know|tell me|just say|say the word|happy to|either (?:way|one)|no rush|thanks|your call|whichever|up to you)\b.*|.*\b(?:I(?:'d| would)? (?:recommend|suggest|lean|go with)|my (?:pick|recommendation|vote)|recommended)\b.*)$/i
 const isQuestion = (s: string) => /\?\)?$/.test(s)
 
 // --- options: "1. ...", "B) ...", "Option 2: ..." ------------------------------------------------

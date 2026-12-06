@@ -182,6 +182,7 @@ describe('the reply must end on its question', () => {
     expect(labels('Want me to open a PR? Let me know.')).toEqual(['Yes, do it', 'No'])
     expect(labels('Should I use Postgres or SQLite? (Either works here.)')).toEqual(['Postgres', 'SQLite'])
     expect(labels('Which approach?\n1. Polling\n2. Push\n\nI\'d recommend 2, it saves battery.')).toEqual(['1. Polling', '2. Push'])
+    expect(labels('Which approach?\n1. Polling\n2. Push\n\nI would go with 2.')).toEqual(['1. Polling', '2. Push'])
   })
 })
 
