@@ -7,7 +7,7 @@ import { MachinesTab } from './tabs/MachinesTab'
 import { PagesTab } from './tabs/PagesTab'
 import { ThreadsTab } from './tabs/ThreadsTab'
 import { VoiceTab } from './tabs/VoiceTab'
-import { REPO_URL, useScrollFocusedIntoView, type Toast } from './ui'
+import { AboutLicences, REPO_URL, useScrollFocusedIntoView, type Toast } from './ui'
 
 export { REPO_URL }
 
@@ -103,6 +103,7 @@ export function App({ fleet }: { fleet: Fleet }) {
         <footer className="mt-12 pb-[60vh] px-1 text-[13px] text-text-dim">
           <p className="m-0">Open source. Help make this better:</p>
           <a href={REPO_URL} target="_blank" rel="noreferrer" className="text-text underline break-all">{REPO_URL.replace(/^\w+:\/\//, '')}</a>
+          <AboutLicences />
         </footer>
       </main>
     </div>

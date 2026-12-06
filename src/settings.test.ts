@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { OLD_VOICE_PROMPTS } from './config'
-import { DEFAULT_SETTINGS, loadSettings, normalizeSettings, saveSettings, voiceText } from './settings'
+import { DEFAULT_SETTINGS, loadSettings, nextQuickReplyMode, normalizeSettings, QUICK_REPLY_MODES, quickReplyModeLabel, saveSettings, voiceText } from './settings'
 import type { Store } from './t3/session'
 
 const memory = (): Store => {
@@ -88,5 +88,30 @@ describe('settings', () => {
     expect((await loadSettings(store)).projectId).toBe('x')
     await store.set('t3g2.settings', '{broken')
     expect(await loadSettings(store)).toEqual(DEFAULT_SETTINGS)
+  })
+})
+
+describe('quick reply mode', () => {
+  it('defaults to both, for a new install and for settings saved before the mode existed', () => {
+    expect(DEFAULT_SETTINGS.quickReplyMode).toBe('both')
+    expect(normalizeSettings({}).quickReplyMode).toBe('both')
+    expect(normalizeSettings({ quickReplies: ['Go'], sendDelay: 3 }).quickReplyMode).toBe('both')
+  })
+  it('keeps a valid mode and resets junk to both', () => {
+    expect(normalizeSettings({ quickReplyMode: 'smart' }).quickReplyMode).toBe('smart')
+    expect(normalizeSettings({ quickReplyMode: 'fixed' }).quickReplyMode).toBe('fixed')
+    expect(normalizeSettings({ quickReplyMode: 'SMART' }).quickReplyMode).toBe('both')
+    expect(normalizeSettings({ quickReplyMode: 2 }).quickReplyMode).toBe('both')
+  })
+  it('cycles Both, Smart only, Default only, and back', () => {
+    expect(nextQuickReplyMode('both')).toBe('smart')
+    expect(nextQuickReplyMode('smart')).toBe('fixed')
+    expect(nextQuickReplyMode('fixed')).toBe('both')
+    expect(QUICK_REPLY_MODES.map(m => quickReplyModeLabel(m.value))).toEqual(['Both', 'Smart only', 'Default only'])
+  })
+  it('survives a save and load', async () => {
+    const store = memory()
+    await saveSettings(store, { ...DEFAULT_SETTINGS, quickReplyMode: 'fixed' })
+    expect((await loadSettings(store)).quickReplyMode).toBe('fixed')
   })
 })

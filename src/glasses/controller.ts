@@ -9,7 +9,7 @@ import { Recorder } from '../audio/recorder'
 import { AUDIO_PROBLEM_TEXT, audioProblem, durationMs, peak, pcm16ToWav } from '../audio/wav'
 import type { Fleet, FleetState } from '../fleet'
 import { currentStep, emptyLive, type PendingRequest, type ThreadLive } from '../t3/activity'
-import { isThreadPage, pagePrompt, PAGES, threadPageId, voiceText, type NewThreadSettings, type Page, type PageUpdates, type ThreadPage } from '../settings'
+import { isThreadPage, nextQuickReplyMode, pagePrompt, PAGES, quickReplyModeLabel, threadPageId, voiceText, type NewThreadSettings, type Page, type PageUpdates, type ThreadPage } from '../settings'
 import { isMissing, RESET_TEXT, type Insights } from '../t3/insights'
 import { families, limitWarnings, visibleLimits, type LimitAccount } from '../t3/limits'
 import { PHOTO_TEXT, VOICE_ANSWER } from '../t3/send'
@@ -69,6 +69,8 @@ const MENU_PAGE_REFRESH = 11
 const MENU_QUICK = 40
 /** Menu ids for replies suggested from the agent's last message: MENU_SMART + the suggestion's index. */
 const MENU_SMART = 50
+/** Thread menu: cycles which quick replies the menu offers (Both, Smart only, Default only). */
+const MENU_REPLY_MODE = 45
 /** The glasses menu takes at most this many items. */
 const MENU_MAX = 10
 /** Fixed quick replies always kept in the menu ("Continue" never drops out for a suggestion). */
@@ -79,6 +81,8 @@ const MIN_SMART = 2
 const ALERT_MS = 8_000
 /** Menu ids for switching page: MENU_PAGE + the page's index in PAGES. */
 const MENU_PAGE = 20
+/** The page menu lists at most this many pages, so only MENU_PAGE to MENU_PAGE + 5 switch page. */
+const PAGE_MENU_MAX = 6
 const ROWS_TOTAL = 10
 /** Body rows on the dashboard and usage pages, between the header and the status row. */
 const PAGE_ROWS = ROWS_TOTAL - 2
@@ -759,7 +763,7 @@ export class GlassesController {
   /** Menu entries that switch page; the current page is marked. */
   private pageMenu(): Array<[number, string]> {
     if (this.pages.length < 2) return []
-    return this.pages.slice(0, 6).map((page, i) => [MENU_PAGE + i, `${page === this.page ? '● ' : ''}${this.pageLabel(page)}`])
+    return this.pages.slice(0, PAGE_MENU_MAX).map((page, i) => [MENU_PAGE + i, `${page === this.page ? '● ' : ''}${this.pageLabel(page)}`])
   }
 
   /** Stops following the threads a list or the dashboard was showing; the next page says what it needs. */
@@ -1278,7 +1282,9 @@ export class GlassesController {
     if (isBusy(fresh.status) || fresh.needsInput) return null
     const message = latestSettledAssistant(this.live.messages)
     if (!message) return null
-    const fixed = this.fleet.state.settings.quickReplies
+    const { quickReplies, quickReplyMode } = this.fleet.state.settings
+    // Smart only shows no fixed reply next to the suggestions, so none is dropped for saying the same.
+    const fixed = quickReplyMode === 'smart' ? [] : quickReplies
     // The whole text is part of the source: an edit to a settled message (even one of the same length)
     // makes new suggestions, and makes the old ones out of date.
     const source = `${keyOf(thread)}:${message.id}:${message.text}`
@@ -2547,10 +2553,16 @@ export class GlassesController {
     return alert?.action ? [[MENU_OPEN_ALERT, alert.action === 'usage' ? 'Open Usage' : `Open: ${alert.text.replace(/^\S+\s/, '')}`]] : []
   }
 
-  /** The thread menu: voice and other actions first, then suggested replies, then the fixed ones. */
+  /**
+   * The thread menu: voice and other actions first, then suggested replies, then the fixed ones, and last
+   * the item that switches which replies show. That item keeps its place within the 10, so it is there
+   * whenever replies could be.
+   */
   private threadMenu(): Array<[number, string]> {
     const actions = [...this.voiceMenu(), ...this.alertMenu(), ...(this.chatData().media.length ? [[MENU_VIEW_IMAGE, 'View newest image'] as [number, string]] : [])]
-    return [...actions, ...this.quickMenu(MENU_MAX - actions.length)]
+    if (this.hold || this.recorder.busy) return [...actions, ...this.quickMenu(MENU_MAX - actions.length)]
+    const mode: [number, string] = [MENU_REPLY_MODE, `Replies: ${quickReplyModeLabel(this.fleet.state.settings.quickReplyMode)}`]
+    return [...actions, ...this.quickMenu(MENU_MAX - actions.length - 1), mode]
   }
 
   /**
@@ -2561,8 +2573,10 @@ export class GlassesController {
   private quickMenu(room: number): Array<[number, string]> {
     this.smartOffer = null
     if (this.hold || this.recorder.busy) return []
-    const fixed = this.fleet.state.settings.quickReplies.slice(0, 5)
-    const smart = this.smartNow()
+    const { quickReplies, quickReplyMode } = this.fleet.state.settings
+    const smart = quickReplyMode === 'fixed' ? null : this.smartNow()
+    // Smart only: the suggestions alone, or the fixed replies when there is nothing to suggest.
+    const fixed = quickReplyMode === 'smart' && smart?.replies.length ? [] : quickReplies.slice(0, 5)
     const fit = Math.max(0, Math.min(MAX_SMART, Math.max(room - fixed.length, Math.min(MIN_SMART, room - Math.min(fixed.length, MIN_FIXED)))))
     const shown = smart ? smart.replies.slice(0, fit) : []
     if (smart && shown.length) this.smartOffer = { source: smart.source, replies: shown }
@@ -2570,6 +2584,18 @@ export class GlassesController {
       ...shown.map((reply, i): [number, string] => [MENU_SMART + i, reply.label]),
       ...fixed.slice(0, Math.max(0, room - shown.length)).map((text, i): [number, string] => [MENU_QUICK + i, text]),
     ]
+  }
+
+  /** The thread menu's Replies item: on to the next mode, saved like a change on the phone. */
+  private async cycleReplyMode() {
+    // A menu drawn before recording or a send countdown began can still be clicked. The switch is hidden
+    // then, so ignore it rather than change settings under the voice lock.
+    if (this.screen !== 'thread' || this.hold || this.recorder.busy) return
+    const quickReplyMode = nextQuickReplyMode(this.fleet.state.settings.quickReplyMode)
+    await this.fleet.updateSettings({ quickReplyMode })
+    // Recording may have started while saving: keep its status row instead of covering it.
+    if (this.hold || this.recorder.busy) return
+    await this.showNotice(`Quick replies: ${quickReplyModeLabel(quickReplyMode)}`, 2500)
   }
 
   /**
@@ -3038,13 +3064,15 @@ export class GlassesController {
         if (this.hold) this.hold.cancel()
         // The hold of tap-then-hold has usually cancelled it already; keep that notice.
         else if (Date.now() - this.cancelledAt > 10_000) void this.showNotice('Nothing to cancel.', 2000)
-      } else if (item >= MENU_PAGE && item < MENU_PAGE + this.pages.length) {
+      } else if (item >= MENU_PAGE && item < MENU_PAGE + Math.min(PAGE_MENU_MAX, this.pages.length)) {
         this.switchPage(this.pages[item - MENU_PAGE])
       } else if (item >= MENU_QUICK && item < MENU_QUICK + 5) {
         const reply = this.fleet.state.settings.quickReplies[item - MENU_QUICK]
         if (reply) void this.sendQuick(reply)
       } else if (item >= MENU_SMART && item < MENU_SMART + MAX_SMART) {
         void this.sendSmart(item)
+      } else if (item === MENU_REPLY_MODE) {
+        void this.cycleReplyMode()
       } else if (item === MENU_BACK) {
         this.usageDriver = null; this.pageCursor = 0; this.pageTop = 0; this.armed = null
         void this.renderList()

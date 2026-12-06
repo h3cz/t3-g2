@@ -12,6 +12,39 @@ import type { PinnedThread } from '../t3/types'
 /** Built at run time: the bundle must hold no literal URL the store's network-whitelist scan could flag. */
 export const REPO_URL = ['https', 'github.com/xrehpicx/t3-g2'].join(':' + '//')
 
+/** Where the licence text ships: public/LICENSE.txt, copied next to index.html in the package. */
+export const LICENCE_PATH = `${import.meta.env.BASE_URL}LICENSE.txt`
+
+/**
+ * About & licences: the app is built on open-source T3 Code G2 (MIT). "Licences" shows the full text
+ * shipped in the package (the MIT licence and NOTICE), read from the package itself.
+ */
+export function AboutLicences() {
+  const [open, setOpen] = useState(false)
+  const [text, setText] = useState<string | null>(null)
+  useEffect(() => {
+    if (!open || text !== null) return
+    let live = true
+    fetch(LICENCE_PATH)
+      .then(r => (r.ok ? r.text() : Promise.reject(new Error(String(r.status)))))
+      .then(t => live && setText(t), () => live && setText('MIT License. Copyright (c) 2026 Raj Sharma. The full text is in LICENSE.txt in the app package.'))
+    return () => { live = false }
+  }, [open, text])
+  return (
+    <div className="mt-4">
+      <p className="m-0">
+        <span className="text-text">About & licences:</span> Built on open-source T3 Code G2 (MIT) ·{' '}
+        <button type="button" aria-expanded={open} onClick={() => setOpen(o => !o)} className="text-text underline cursor-pointer">Licences</button>
+      </p>
+      {open && (
+        <pre aria-label="Licence text" className="mt-2 max-h-[50vh] overflow-auto whitespace-pre-wrap break-words bg-surface p-3 text-[12px] leading-snug text-text">
+          {text ?? 'Loading…'}
+        </pre>
+      )}
+    </div>
+  )
+}
+
 /** A square switch: the toolkit's is rounded, and this app has no rounded corners. */
 export function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (on: boolean) => void; label?: string }) {
   return (
@@ -25,6 +58,26 @@ export function Toggle({ checked, onChange, label }: { checked: boolean; onChang
     >
       <span className={`absolute top-1 left-1 h-4 w-4 bg-white transition-transform duration-200 ${checked ? 'translate-x-4' : ''}`} />
     </button>
+  )
+}
+
+/** One of a few choices, side by side. Square, like the rest of this app; a radio group to assistive tech. */
+export function Segmented<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: ReadonlyArray<{ value: T; label: string }>; onChange: (value: T) => void }) {
+  return (
+    <div role="radiogroup" aria-label={label} className="inline-flex bg-surface-lighter p-0.5">
+      {options.map(o => (
+        <button
+          key={o.value}
+          type="button"
+          role="radio"
+          aria-checked={o.value === value}
+          onClick={() => o.value !== value && onChange(o.value)}
+          className={`px-3 py-1.5 text-[14px] leading-tight cursor-pointer transition-colors ${o.value === value ? 'bg-surface text-text' : 'text-text-dim'}`}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
   )
 }
 

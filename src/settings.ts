@@ -29,6 +29,8 @@ export interface NewThreadSettings {
   dailyBudget: number
   /** Replies offered in the thread menu on the glasses; empty hides them. */
   quickReplies: string[]
+  /** Which replies the thread menu offers: suggestions and the fixed ones, suggestions only, or the fixed ones only. */
+  quickReplyMode: QuickReplyMode
   /** Approve or deny from the dashboard's "needs you" lines. */
   dashboardActions: boolean
   /** Show limits that belong to one model (like "Weekly · Fable") on the Usage page, dashboard and in warnings. */
@@ -57,6 +59,31 @@ export const DEFAULT_QUICK_REPLIES = ['Continue', 'Ship it', 'Explain briefly', 
 /** The glasses menu allows 10 items and 32 bytes per label. */
 export const MAX_QUICK_REPLIES = 5
 export const MAX_QUICK_REPLY = 28
+
+/**
+ * Which quick replies the thread menu on the glasses offers. 'smart' shows only the replies suggested from
+ * the agent's last message, and falls back to the fixed ones when there is nothing to suggest, so the menu
+ * is never left without a reply. 'fixed' shows only the user's own replies.
+ */
+export type QuickReplyMode = 'both' | 'smart' | 'fixed'
+
+/** In the order the glasses menu item cycles through them. */
+export const QUICK_REPLY_MODES: Array<{ value: QuickReplyMode; label: string }> = [
+  { value: 'both', label: 'Both' },
+  { value: 'smart', label: 'Smart only' },
+  { value: 'fixed', label: 'Default only' },
+]
+
+export const normalizeQuickReplyMode = (raw: unknown): QuickReplyMode =>
+  QUICK_REPLY_MODES.find(m => m.value === raw)?.value ?? 'both'
+
+/** The mode after `mode`, as the glasses menu item cycles: Both, Smart only, Default only, Both. */
+export function nextQuickReplyMode(mode: QuickReplyMode): QuickReplyMode {
+  const at = QUICK_REPLY_MODES.findIndex(m => m.value === mode)
+  return QUICK_REPLY_MODES[(at + 1) % QUICK_REPLY_MODES.length].value
+}
+
+export const quickReplyModeLabel = (mode: QuickReplyMode) => QUICK_REPLY_MODES.find(m => m.value === mode)?.label ?? 'Both'
 
 /** Trimmed, de-duplicated, capped to what the glasses menu can show. */
 export function normalizeQuickReplies(raw: unknown): string[] {
@@ -192,6 +219,7 @@ export const DEFAULT_SETTINGS: NewThreadSettings = {
   alerts: DEFAULT_ALERTS,
   dailyBudget: 0,
   quickReplies: DEFAULT_QUICK_REPLIES,
+  quickReplyMode: 'both',
   dashboardActions: true,
   perModelLimits: true,
   generateMachine: '',
@@ -221,6 +249,8 @@ export function normalizeSettings(raw: unknown): NewThreadSettings {
     alerts: normalizeAlerts(o.alerts),
     dailyBudget: BUDGETS.includes(o.dailyBudget as number) ? (o.dailyBudget as number) : 0,
     quickReplies: normalizeQuickReplies(o.quickReplies),
+    // Settings saved before the mode existed offer both, as they always did.
+    quickReplyMode: normalizeQuickReplyMode(o.quickReplyMode),
     dashboardActions: typeof o.dashboardActions === 'boolean' ? o.dashboardActions : true,
     perModelLimits: typeof o.perModelLimits === 'boolean' ? o.perModelLimits : true,
     generateMachine: text(o.generateMachine, ''),

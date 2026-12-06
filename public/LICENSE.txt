@@ -1,0 +1,55 @@
+Licences for T3 Code G2 (h3cz)
+==============================
+
+This app is built on open-source T3 Code G2, under the MIT License below.
+Links are written without their scheme (github.com/...), as the app package may not carry web addresses.
+
+--- LICENSE ---
+
+MIT License
+
+Copyright (c) 2026 Raj Sharma
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--- NOTICE ---
+
+T3 Code G2 (h3cz)
+github.com/h3cz/t3-g2
+
+This is a fork of T3 Code G2 by Raj Sharma (github.com/xrehpicx/t3-g2),
+used under the MIT License. The original copyright and permission notice are
+kept in LICENSE and apply to this fork and to every package built from it.
+
+  Copyright (c) 2026 Raj Sharma
+
+The fork includes upstream contributions by Aaron Storrer (xrehpicx/t3-g2 #3, #4)
+and an idea from Kelvin Jardin (xrehpicx/t3-g2 #2). Changes made in this fork are
+offered upstream first.
+
+Third-party names
+-----------------
+"T3 Code" is a product of T3 Tools Inc. (github.com/pingdotgg/t3code,
+MIT). "Even Realities", "Even G2" and "Even Hub" belong to Even Realities.
+This app is an independent client. It is not made, endorsed or supported by
+T3 Tools Inc., by Even Realities, or by the upstream author; those names are
+used only to say what the app works with.
+
+Bundled open-source packages keep their own licenses; see package.json and
+node_modules/*/LICENSE.
