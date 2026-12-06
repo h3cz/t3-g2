@@ -35,6 +35,21 @@ describe('finding pictures in a reply', () => {
     }
   })
 
+  it('a file: URL, a protocol-relative URL or a network share is external too: nothing is signed for it', () => {
+    for (const target of ['file:///etc/passwd', 'file://host/share/a.png', 'FILE:/x.png', '//evil.example/a.png', '\\\\server\\share\\a.png', '%2F%2Fevil.example/a.png']) {
+      expect(mediaOf(msg(`![a](${target})`))[0], target).toMatchObject({ kind: 'external', source: { type: 'external' } })
+    }
+  })
+
+  it('keys name the message and the file, so the same id in another message or a changed path is a new key', () => {
+    const att = { type: 'image' as const, id: 'a1', name: 'shot.png', mimeType: 'image/png' }
+    const k = (m: ThreadMessage) => mediaOf(m).map(f => f.key)
+    expect(k(msg('x', { id: 'm1', attachments: [att] }))).not.toEqual(k(msg('x', { id: 'm2', attachments: [att] })))
+    expect(k(msg('![a](/one.png)'))).not.toEqual(k(msg('![a](/two.png)')))
+    expect(k(msg('![a](data:image/png;base64,AAAA)'))).not.toEqual(k(msg('![a](data:image/png;base64,AAAB)')))
+    expect(k(msg('![a](/one.png)'))).toEqual(k(msg('![a](/one.png)')))
+  })
+
   it('only looks at replies from the agent', () => {
     expect(mediaOf(msg('![a](/x.png)', { role: 'user' }))).toEqual([])
   })

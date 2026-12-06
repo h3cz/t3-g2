@@ -4,7 +4,7 @@ import type { Session } from './session'
 
 const rpc = vi.fn()
 vi.mock('./rpc', () => ({ rpc: (...args: unknown[]) => rpc(...args) }))
-const { assetResource, fetchMedia } = await import('./assets')
+const { assetResource, fetchMedia, MEDIA_ERRORS, signedAssetUrl } = await import('./assets')
 
 const session: Session = { origin: 'https://mac.tail.ts.net', accessToken: 'secret', expiresAt: Number.MAX_SAFE_INTEGER, scope: '' }
 const attachment = { type: 'attachment' as const, id: 'att-1', mimeType: 'image/png', name: 'chart.png', sizeBytes: 10 }
@@ -72,5 +72,62 @@ describe('asking T3 for a picture', () => {
     rpc.mockResolvedValue({ relativeUrl: '/api/assets/t/x.png' })
     const { net } = netWith(() => new Response('Not Found', { status: 404 }))
     await expect(fetchMedia(net, session, 't1', attachment)).rejects.toThrow('expired')
+  })
+
+  it('refuses file: URLs, protocol-relative URLs and network shares before asking T3 to sign anything', async () => {
+    const { net, fetch } = netWith(() => new Response('x'))
+    for (const path of ['file:///etc/passwd', '//evil.example/a.png', '\\\\server\\share\\a.png', 'https://evil.example/a.png']) {
+      expect(assetResource('t1', { type: 'path', path }), path).toBeNull()
+      await expect(fetchMedia(net, session, 't1', { type: 'path', path })).rejects.toThrow(MEDIA_ERRORS.openOnPhone)
+    }
+    expect(rpc).not.toHaveBeenCalled()
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('accepts only exactly /api/assets/<token>/<name> on the paired origin', () => {
+    const origin = session.origin
+    expect(signedAssetUrl(origin, '/api/assets/tok.sig_-1/my%20chart.png')).toBe('https://mac.tail.ts.net/api/assets/tok.sig_-1/my%20chart.png')
+    for (const bad of [
+      '/api/assets/a/../../admin', '/api/assets/../x/y', '/api/assets/a/b/c', '/api/assets/a/b?x=1', '/api/assets/a/b#x',
+      '/api/assets/a/%2e%2e', '/api/assets/a/%2Fetc', '/api/assets//b', '/api/assets/a/', '/api/assets/a\\b/c',
+      '//evil.example/api/assets/a/b', 'https://evil.example/api/assets/a/b', '/api/assets/a/b@evil', 42, null,
+    ]) expect(signedAssetUrl(origin, bad), String(bad)).toBeNull()
+  })
+
+  it('checks a data URI\'s encoded length before decoding it', async () => {
+    const { net } = netWith(() => new Response('x'))
+    const atob = vi.spyOn(globalThis, 'atob')
+    await expect(fetchMedia(net, session, 't1', { type: 'data', mimeType: 'image/png', base64: 'A'.repeat(4000) }, 100)).rejects.toThrow(MEDIA_ERRORS.tooBig)
+    expect(atob).not.toHaveBeenCalled()
+    atob.mockRestore()
+  })
+
+  it('download failures use fixed messages that never carry the signed URL', async () => {
+    rpc.mockResolvedValue({ relativeUrl: '/api/assets/SECRETTOKEN/x.png' })
+    const thrown = netWith(() => { throw new TypeError('Failed to fetch https://mac.tail.ts.net/api/assets/SECRETTOKEN/x.png') })
+    const error = await fetchMedia(thrown.net, session, 't1', attachment).catch((e: Error) => e)
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).message).toBe(MEDIA_ERRORS.failed)
+    const server = netWith(() => new Response('boom at /api/assets/SECRETTOKEN/x.png', { status: 500 }))
+    const error2 = await fetchMedia(server.net, session, 't1', attachment).catch((e: Error) => e)
+    expect((error2 as Error).message).toBe(MEDIA_ERRORS.failed)
+    expect(String(error2)).not.toContain('SECRETTOKEN')
+  })
+
+  it('passes the abort signal to the download and stops a stalled body stream', async () => {
+    rpc.mockResolvedValue({ relativeUrl: '/api/assets/t/x.png' })
+    const controller = new AbortController()
+    let cancelled = false
+    const body = new ReadableStream<Uint8Array>({
+      start(c) { c.enqueue(new Uint8Array([1])) }, // then stalls: never closes
+      cancel() { cancelled = true },
+    })
+    const { net, fetch } = netWith(() => new Response(body))
+    const pending = fetchMedia(net, session, 't1', attachment, undefined, controller.signal)
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled())
+    expect(fetch.mock.calls[0][1]?.signal).toBe(controller.signal)
+    controller.abort()
+    await expect(pending).rejects.toThrow(MEDIA_ERRORS.failed)
+    expect(cancelled).toBe(true)
   })
 })

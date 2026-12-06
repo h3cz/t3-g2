@@ -306,8 +306,8 @@ export class Machine {
   }
 
   /** A picture or HTML file from a thread, fetched from this server only. */
-  media(threadId: string, source: MediaSource): Promise<FetchedMedia> {
-    return this.guard(() => fetchMedia(this.net, this.session, threadId, source))
+  media(threadId: string, source: MediaSource, signal?: AbortSignal): Promise<FetchedMedia> {
+    return this.guard(() => fetchMedia(this.net, this.session, threadId, source, undefined, signal))
   }
 
   sendText(thread: { id: string; status: ThreadStatus }, text: string) {

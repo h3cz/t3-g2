@@ -176,23 +176,37 @@ export async function present(fetched: FetchedMedia, box: Size, decode = decodeT
   }
 }
 
+/** A download (and its decoding) that has not finished by then is given up, so it cannot block the next. */
+export const MEDIA_DEADLINE_MS = 20_000
+export const TOO_SLOW = 'The download took too long.'
+
+/** After a download is aborted for a newer request, a short pause lets a run of swipes settle first. */
+export const SETTLE_MS = 250
+
+/** Why a request was dropped: it was replaced or the view closed. Its result is never shown. */
+class Dropped extends Error {}
+
 /**
  * Loads one piece of media at a time for the full-screen view, keeping only the last result.
  *
- * - One download at a time: swiping through several pictures does not start several downloads. While
- *   one is loading, only the newest request is remembered; the ones swiped past are never fetched.
- * - The last picture stays cached, so going back to the thread and reopening it is instant and costs
- *   no bandwidth.
+ * - One download at a time: swiping through several pictures does not start several downloads. A newer
+ *   request aborts the one in flight (its download and decoding), and only the newest waiting request is
+ *   remembered; after an abort it waits SETTLE_MS, so the ones swiped past quickly are never fetched.
+ * - Every download has a deadline, and closing the view aborts it, so a stalled one cannot block the next.
+ * - The last picture stays cached by its key, so reopening it is instant and costs no bandwidth. The key
+ *   must say whose picture it is (pairing, thread, message, file); `clear` drops it when a pairing goes.
  */
 export class MediaLoader {
   private last: { key: string; shown: Shown } | null = null
-  private busy = false
+  private active: { key: string; controller: AbortController; done: (shown: Shown) => void } | null = null
   private next: { media: Media; done: (shown: Shown) => void } | null = null
+  private busy = false
 
   constructor(
-    private readonly fetch: (media: Media) => Promise<FetchedMedia>,
+    private readonly fetch: (media: Media, signal: AbortSignal) => Promise<FetchedMedia>,
     private readonly box: Size,
     private readonly decode = decodeToGray,
+    private readonly deadlineMs = MEDIA_DEADLINE_MS,
   ) {}
 
   /** The cached result for this media, if it is the last one loaded. */
@@ -204,12 +218,40 @@ export class MediaLoader {
   request(media: Media, done: (shown: Shown) => void) {
     const hit = this.cached(media)
     if (hit) return done(hit)
+    if (this.active?.key === media.key && !this.active.controller.signal.aborted) {
+      this.next = null
+      this.active.done = done
+      return
+    }
     this.next = { media, done }
+    this.active?.controller.abort(new Dropped())
     if (!this.busy) void this.drain()
   }
 
-  /** Forgets a request that has not started (the view was closed). */
-  cancel() { this.next = null }
+  /** Drops the waiting request and aborts the one in flight (the view was closed). */
+  cancel() {
+    this.next = null
+    this.active?.controller.abort(new Dropped())
+  }
+
+  /** Forgets everything, the cached picture included (a pairing was removed). */
+  clear() {
+    this.cancel()
+    this.last = null
+  }
+
+  private async load(media: Media, signal: AbortSignal): Promise<Shown> {
+    // Raced against the signal so a download or decode that ignores it still cannot hold the queue.
+    const aborted = new Promise<never>((_, reject) => {
+      const fail = () => reject(signal.reason)
+      if (signal.aborted) fail()
+      else signal.addEventListener('abort', fail, { once: true })
+    })
+    aborted.catch(() => {})
+    const work = (async () => present(await this.fetch(media, signal), this.box, this.decode))()
+    work.catch(() => {})
+    return Promise.race([work, aborted])
+  }
 
   private async drain() {
     this.busy = true
@@ -220,15 +262,25 @@ export class MediaLoader {
         let shown: Shown
         if (media.kind === 'external') shown = { kind: 'error', message: 'This picture is on another site. Open it on your phone.' }
         else {
-          try { shown = await present(await this.fetch(media), this.box, this.decode) } catch (error) {
-            shown = { kind: 'error', message: error instanceof Error ? error.message : 'Could not load it.' }
+          const controller = new AbortController()
+          const active = { key: media.key, controller, done }
+          this.active = active
+          const timer = setTimeout(() => controller.abort(new Error(TOO_SLOW)), this.deadlineMs)
+          try { shown = await this.load(media, controller.signal) } catch (error) {
+            if (controller.signal.reason instanceof Dropped) { await new Promise(resolve => setTimeout(resolve, SETTLE_MS)); continue }
+            shown = { kind: 'error', message: controller.signal.aborted ? TOO_SLOW : error instanceof Error ? error.message : 'Could not load it.' }
+          } finally {
+            clearTimeout(timer)
+            if (this.active === active) this.active = null
           }
+          if (controller.signal.reason instanceof Dropped) { await new Promise(resolve => setTimeout(resolve, SETTLE_MS)); continue }
           if (media.kind === 'html' && shown.kind === 'error' && shown.message !== OPEN_ON_PHONE) shown = { kind: 'error', message: `${OPEN_ON_PHONE}\n\n${shown.message}` }
+          // Errors are not cached, so a retry after a network blip works.
+          if (shown.kind !== 'error') this.last = { key: media.key, shown }
+          active.done(shown)
+          continue
         }
-        // Errors are not cached, so a retry after a network blip works.
-        if (shown.kind !== 'error') this.last = { key: media.key, shown }
-        // A newer request supersedes this one: its result is cached but not shown.
-        if (!this.next) done(shown)
+        done(shown)
       }
     } finally {
       this.busy = false

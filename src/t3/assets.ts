@@ -1,6 +1,6 @@
 import type { Net } from '../net'
-import type { MediaSource } from '../glasses/media'
-import { AuthError, uploadUrl } from './http'
+import { isServerPath, type MediaSource } from '../glasses/media'
+import { AuthError } from './http'
 import { rpc } from './rpc'
 import type { Session } from './session'
 
@@ -8,6 +8,33 @@ import type { Session } from './session'
 export const MAX_MEDIA_BYTES = 12 * 1024 * 1024
 
 export interface FetchedMedia { bytes: Uint8Array; mimeType: string }
+
+/**
+ * The fixed messages a download can fail with. They never include the signed URL (it carries the
+ * permission) or anything the server or the network stack said, so it cannot reach a notice or a log.
+ */
+export const MEDIA_ERRORS = {
+  tooBig: 'Too big to show on the glasses.',
+  openOnPhone: 'Open it on your phone.',
+  noLink: 'T3 did not give a usable link to the file.',
+  gone: 'The file is gone or the link expired.',
+  failed: 'Could not download the file.',
+} as const
+
+/** A signed asset route is exactly `/api/assets/<token>/<name>`: no query, fragment, dot segments or encoding tricks. */
+const ASSET_ROUTE = /^\/api\/assets\/[A-Za-z0-9._~-]+\/[\w.~%!$&'()*+,;=:-]+$/
+
+/** The absolute URL for a signed route on the paired origin, or null if it is anything else. */
+export function signedAssetUrl(origin: string, relativeUrl: unknown): string | null {
+  if (typeof relativeUrl !== 'string' || !ASSET_ROUTE.test(relativeUrl)) return null
+  if (relativeUrl.split('/').some(part => part === '.' || part === '..') || /%(2e|2f|5c|00)/i.test(relativeUrl)) return null
+  let base: URL
+  let target: URL
+  try { base = new URL(origin); target = new URL(relativeUrl, base) } catch { return null }
+  // Normalizing must not have moved it: same origin, same path, nothing added.
+  if (target.origin !== base.origin || target.pathname !== relativeUrl || target.search || target.hash) return null
+  return target.toString()
+}
 
 /**
  * The resource `assets.createUrl` signs for a piece of media. T3 answers with a path under
@@ -19,13 +46,16 @@ export function assetResource(threadId: string, source: MediaSource): Record<str
     return { _tag: 'attachment', attachmentId: source.id, fileName: source.name, mimeType: source.mimeType, disposition: 'inline' }
   }
   if (source.type === 'path') {
+    if (!isServerPath(source.path)) return null
     const absolute = source.path.startsWith('/') || /^[a-z]:[\\/]/i.test(source.path)
     return absolute ? { _tag: 'media-file', threadId, path: source.path } : { _tag: 'workspace-file', threadId, path: source.path }
   }
   return null
 }
 
-function base64Bytes(base64: string): Uint8Array {
+function base64Bytes(base64: string, max: number): Uint8Array {
+  // Checked on the encoded text, before atob allocates the decoded copy.
+  if (Math.floor((base64.length * 3) / 4) > max + 2) throw new Error(MEDIA_ERRORS.tooBig)
   const binary = atob(base64)
   const out = new Uint8Array(binary.length)
   for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i)
@@ -33,23 +63,32 @@ function base64Bytes(base64: string): Uint8Array {
 }
 
 /** Reads a response body, giving up past `max` bytes so a huge file cannot exhaust the phone. */
-async function readCapped(response: Response, max: number): Promise<Uint8Array> {
+async function readCapped(response: Response, max: number, signal?: AbortSignal): Promise<Uint8Array> {
   const declared = Number(response.headers.get('content-length'))
-  if (declared > max) throw new Error('Too big to show on the glasses.')
+  if (declared > max) throw new Error(MEDIA_ERRORS.tooBig)
   if (!response.body) {
     const bytes = new Uint8Array(await response.arrayBuffer())
-    if (bytes.length > max) throw new Error('Too big to show on the glasses.')
+    if (bytes.length > max) throw new Error(MEDIA_ERRORS.tooBig)
     return bytes
   }
   const reader = response.body.getReader()
+  // Aborting stops the stream too, not just the request: a body that stalls mid-way is cancelled.
+  const stop = () => { void reader.cancel().catch(() => {}) }
+  signal?.addEventListener('abort', stop, { once: true })
   const chunks: Uint8Array[] = []
   let total = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    total += value.length
-    if (total > max) { void reader.cancel(); throw new Error('Too big to show on the glasses.') }
-    chunks.push(value)
+  try {
+    for (;;) {
+      if (signal?.aborted) throw new Error(MEDIA_ERRORS.failed)
+      const { done, value } = await reader.read()
+      if (signal?.aborted) throw new Error(MEDIA_ERRORS.failed)
+      if (done) break
+      total += value.length
+      if (total > max) { stop(); throw new Error(MEDIA_ERRORS.tooBig) }
+      chunks.push(value)
+    }
+  } finally {
+    signal?.removeEventListener('abort', stop)
   }
   const out = new Uint8Array(total)
   let o = 0
@@ -59,27 +98,36 @@ async function readCapped(response: Response, max: number): Promise<Uint8Array> 
 
 /**
  * The bytes of a picture or HTML file in a thread. Only ever contacts the paired server: the signed
- * path T3 returns is checked to be a plain path on `session.origin` before it is fetched. Data URIs
- * are decoded locally; external links are refused.
+ * route T3 returns must be exactly `/api/assets/<token>/<name>` on `session.origin` before it is fetched.
+ * Data URIs are decoded locally; external links, `file:` URLs and network paths are refused before
+ * anything is signed. `signal` aborts the download and its body stream.
  */
-export async function fetchMedia(net: Net, session: Session, threadId: string, source: MediaSource, max = MAX_MEDIA_BYTES): Promise<FetchedMedia> {
+export async function fetchMedia(net: Net, session: Session, threadId: string, source: MediaSource, max = MAX_MEDIA_BYTES, signal?: AbortSignal): Promise<FetchedMedia> {
   if (source.type === 'data') {
-    const bytes = base64Bytes(source.base64)
-    if (bytes.length > max) throw new Error('Too big to show on the glasses.')
+    const bytes = base64Bytes(source.base64, max)
+    if (bytes.length > max) throw new Error(MEDIA_ERRORS.tooBig)
     return { bytes, mimeType: source.mimeType }
   }
-  if (source.type === 'attachment' && source.sizeBytes !== undefined && source.sizeBytes > max) throw new Error('Too big to show on the glasses.')
+  if (source.type === 'attachment' && source.sizeBytes !== undefined && source.sizeBytes > max) throw new Error(MEDIA_ERRORS.tooBig)
   const resource = assetResource(threadId, source)
-  if (!resource) throw new Error('Open it on your phone.')
+  if (!resource) throw new Error(MEDIA_ERRORS.openOnPhone)
   const minted = await rpc<{ relativeUrl?: unknown }>(net, session, 'assets.createUrl', { resource })
-  if (typeof minted?.relativeUrl !== 'string' || !minted.relativeUrl.startsWith('/api/assets/')) throw new Error('T3 did not give a link to the file.')
-  // Same-origin check shared with uploads: rejects `//host`, `@host`, schemes and backslashes.
-  let url: string
-  try { url = uploadUrl(session.origin, minted.relativeUrl) } catch { throw new Error('T3 gave a link to another host; not fetched.') }
-  const response = await net.fetch(url, { credentials: 'omit', redirect: 'error' })
+  signal?.throwIfAborted()
+  const url = signedAssetUrl(session.origin, minted?.relativeUrl)
+  if (!url) throw new Error(MEDIA_ERRORS.noLink)
+  let response: Response
+  try {
+    response = await net.fetch(url, { credentials: 'omit', redirect: 'error', ...(signal ? { signal } : {}) })
+  } catch {
+    // A network error's message can carry the URL; say nothing specific.
+    throw new Error(MEDIA_ERRORS.failed)
+  }
   if (response.status === 401 || response.status === 403) throw new AuthError()
-  if (!response.ok) throw new Error(response.status === 404 ? 'The file is gone or the link expired.' : `T3 server returned ${response.status}.`)
-  const bytes = await readCapped(response, max)
+  if (!response.ok) throw new Error(response.status === 404 ? MEDIA_ERRORS.gone : MEDIA_ERRORS.failed)
+  let bytes: Uint8Array
+  try { bytes = await readCapped(response, max, signal) } catch (error) {
+    throw new Error(error instanceof Error && error.message === MEDIA_ERRORS.tooBig ? MEDIA_ERRORS.tooBig : MEDIA_ERRORS.failed)
+  }
   const mimeType = (response.headers.get('content-type') ?? (source.type === 'attachment' ? source.mimeType : '')).split(';')[0].trim().toLowerCase()
   return { bytes, mimeType }
 }

@@ -1,7 +1,7 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { encodePng, type Gray } from './raster'
 import type { Media } from './media'
-import { headerSize, MAX_HTML_BYTES, MediaLoader, OPEN_ON_PHONE, present, sniffMime } from './mediaView'
+import { headerSize, MAX_HTML_BYTES, MediaLoader, MEDIA_DEADLINE_MS, OPEN_ON_PHONE, present, SETTLE_MS, sniffMime, TOO_SLOW } from './mediaView'
 
 const BOX = { w: 576, h: 257 }
 const decode = vi.fn(async (_bytes: Uint8Array, _mime: string, box: { w: number; h: number }): Promise<Gray> =>
@@ -125,5 +125,53 @@ describe('MediaLoader', () => {
     const loader = new MediaLoader(async () => { throw new Error('T3 server returned 500.') }, BOX, decode)
     const shown = await new Promise<{ kind: string; message?: string }>(resolve => loader.request({ ...image('h'), kind: 'html' }, resolve))
     expect(shown.message).toContain(OPEN_ON_PHONE)
+  })
+})
+
+describe('MediaLoader aborts', () => {
+  afterEach(() => vi.useRealTimers())
+
+  it('a newer request aborts the download in flight', async () => {
+    const signals: AbortSignal[] = []
+    const fetch = vi.fn((_m: Media, signal: AbortSignal) => { signals.push(signal); return new Promise<ReturnType<typeof png>>(() => {}) })
+    const loader = new MediaLoader(fetch, BOX, decode)
+    const done = vi.fn()
+    loader.request(image('a'), done)
+    loader.request(image('b'), shown => done('b', shown.kind))
+    expect(signals[0].aborted).toBe(true)
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2), { timeout: SETTLE_MS * 4 })
+    expect(fetch.mock.calls[1][0].key).toBe('b')
+    expect(done).not.toHaveBeenCalled()
+  })
+
+  it('closing aborts the download, and a stalled one gives up at the deadline so the next can load', async () => {
+    vi.useFakeTimers()
+    let stalled: AbortSignal | undefined
+    const fetch = vi.fn()
+      .mockImplementationOnce((_m: Media, signal: AbortSignal) => { stalled = signal; return new Promise(() => {}) }) // ignores the signal
+      .mockImplementation(async () => png())
+    const loader = new MediaLoader(fetch, BOX, decode)
+    const done = vi.fn()
+    loader.request(image('a'), shown => done(shown))
+    await vi.advanceTimersByTimeAsync(MEDIA_DEADLINE_MS)
+    expect(stalled?.aborted).toBe(true)
+    expect(done).toHaveBeenCalledWith({ kind: 'error', message: TOO_SLOW })
+    loader.request(image('b'), shown => done(shown.kind))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(done).toHaveBeenLastCalledWith('image')
+
+    const closing = vi.fn((_m: Media, signal: AbortSignal) => new Promise<ReturnType<typeof png>>(() => { stalled = signal }))
+    const other = new MediaLoader(closing, BOX, decode)
+    other.request(image('c'), done)
+    other.cancel()
+    expect(stalled?.aborted).toBe(true)
+  })
+
+  it('clear forgets the cached picture', async () => {
+    const fetch = vi.fn(async () => png())
+    const loader = new MediaLoader(fetch, BOX, decode)
+    await new Promise(resolve => loader.request(image('a'), resolve))
+    loader.clear()
+    expect(loader.cached(image('a'))).toBeNull()
   })
 })

@@ -685,8 +685,8 @@ describe('pictures in a thread', () => {
     await g.input.swipeUp()
     await g.input.swipeUp()
     release()
-    await vi.advanceTimersByTimeAsync(50)
-    // att-3 (in flight) and then only the one landed on, "one"; "two" was swiped past.
+    await vi.advanceTimersByTimeAsync(400)
+    // att-3 (in flight, aborted by the swipe) and then only the one landed on, "one"; "two" was swiped past.
     expect(g.media).toHaveBeenCalledTimes(2)
     expect(g.media.mock.calls[1][2]).toEqual({ type: 'path', path: '/tmp/one.png' })
     expect(g.peek.sent.get('side')).toContain('1/3')
