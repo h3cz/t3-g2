@@ -12,8 +12,9 @@ import { currentStep, emptyLive, type PendingRequest, type ThreadLive } from '..
 import { isThreadPage, pagePrompt, PAGES, threadPageId, voiceText, type NewThreadSettings, type Page, type PageUpdates, type ThreadPage } from '../settings'
 import { isMissing, RESET_TEXT, type Insights } from '../t3/insights'
 import { families, limitWarnings, visibleLimits, type LimitAccount } from '../t3/limits'
-import { VOICE_ANSWER } from '../t3/send'
-import { modelOffered, projectOn, SCRATCH } from '../t3/launch'
+import { PHOTO_TEXT, VOICE_ANSWER } from '../t3/send'
+import { DestinationChangedError, modelOffered, projectOn, SCRATCH, type Attachment, type StillValid } from '../t3/launch'
+import { CameraUnavailableError, takePhoto } from '../camera/photo'
 import type { Machine, OpenThread } from '../t3/machine'
 import type { ServerConfig } from '../t3/serverConfig'
 import { isBusy } from '../t3/pinned'
@@ -91,7 +92,10 @@ const MENU_ALLOW = 12
 const MENU_DENY = 13
 const MENU_OPEN_ALERT = 14
 const MENU_VIEW_IMAGE = 15
+const MENU_SNAP = 16
 const IMAGE_NAME = 'image'
+/** Marks a Snap & Ask (photo + voice) on the status row. */
+const SNAP_MARK = '📷'
 const imageName = (i: number) => (i ? `${IMAGE_NAME}${i + 1}` : IMAGE_NAME)
 
 /** A picture on a page: a PNG for one of the glasses' image containers. */
@@ -106,6 +110,16 @@ const MID = 3
 const BRIGHT = 4
 
 const keyOf = (t: { machineId: string; id: string }) => `${t.machineId}:${t.id}`
+
+/**
+ * Where a Snap & Ask photo may go, fixed before the camera opens: the screen it was taken on, the machine,
+ * and that machine's pairing (origin and session). A replacement pairing keeps the machine id, so the id
+ * alone cannot tell the photo's destination from a different session on the same or another server.
+ */
+interface SnapDestination { screen: string; machineId: string; pairing: string }
+/** How long the phone's camera may stay open for Snap & Ask before the glasses give up on it. */
+export const SNAP_CAPTURE_MS = 30_000
+const pairingOf = (machine: Machine) => `${machine.session.origin}\n${machine.session.accessToken}`
 
 /**
  * Where a voice message goes. Fixed when the recording stops, before the grace period, so opening another
@@ -157,6 +171,18 @@ export class GlassesController {
   private hold: SendHold | null = null
   /** Where the voice message in the grace period or being sent goes; the compose screen shows its settings. */
   private queued: VoiceTarget | null = null
+  /**
+   * Snap & Ask: the photo taken on the phone, waiting for the voice question recorded after it. `dest`
+   * is where it was taken (screen, machine and pairing); the pair only goes there, and is dropped with the
+   * recording (cancel, discard, silence) or once the send settles.
+   */
+  private photo: { attachment: Attachment; dest: SnapDestination } | null = null
+  /** The phone's camera is open for Snap & Ask. */
+  private snapping = false
+  /** Bumped when a Snap & Ask is abandoned (double tap, deadline, exit, unpair), so a photo arriving later is ignored. */
+  private snapRun = 0
+  /** Where the photo the camera is taking now is for. */
+  private snapDest: SnapDestination | null = null
   /** When the last voice send was cancelled, so the menu's Cancel arriving after the hold stays quiet. */
   private cancelledAt = 0
   private notice = ''
@@ -248,6 +274,7 @@ export class GlassesController {
 
   private async onFleet(state: FleetState) {
     if (state.phase === 'loading') return this.showMessage('T3 Code', 'Connecting...')
+    this.dropOrphanedSends()
     this.checkMediaPairings(state)
     if (state.phase === 'unpaired') {
       this.closeThreadStream()
@@ -985,17 +1012,20 @@ export class GlassesController {
     if (this.recorder.paused) {
       return { text: `□ paused ${clock(this.recorder.elapsedMs)}   hold: continue · tap: send · swipe: discard`, brightness: BRIGHT }
     }
+    const snap = this.photo ? `${SNAP_MARK} ` : ''
     if (this.recorder.recording) {
-      return { text: `● REC ${clock(this.recorder.elapsedMs)}   ${this.levels.join('')}   ${this.latched ? 'tap: send · double tap: pause' : 'release to send'}`, brightness: BRIGHT }
+      return { text: `${snap}● REC ${clock(this.recorder.elapsedMs)}   ${this.levels.join('')}   ${this.latched ? 'tap: send · double tap: pause' : 'release to send'}`, brightness: BRIGHT }
     }
-    if (this.recorder.busy) return { text: '● opening mic…', brightness: BRIGHT }
+    if (this.recorder.busy) return { text: this.photo ? `${SNAP_MARK} photo taken · opening mic…` : '● opening mic…', brightness: BRIGHT }
+    if (this.snapping) return { text: `${SNAP_MARK} take the photo on your phone · double tap: cancel`, brightness: BRIGHT }
     if (this.hold) {
       // Waiting: the tap of tap-then-hold is already spent, so a plain hold cancels.
+      const what = this.photo ? `${SNAP_MARK} photo + voice` : '●'
       return this.hold.waiting
-        ? { text: '● waiting · swipe: send · hold: cancel', brightness: BRIGHT }
-        : { text: `● sending in ${this.hold.left} · swipe: send now · tap+hold: cancel`, brightness: BRIGHT }
+        ? { text: `${what} waiting · swipe: send · hold: cancel`, brightness: BRIGHT }
+        : { text: `${what} sending in ${this.hold.left} · swipe: send now · tap+hold: cancel`, brightness: BRIGHT }
     }
-    if (this.sending) return { text: `${spinner(this.tick)} sending voice message…`, brightness: BRIGHT }
+    if (this.sending) return { text: `${spinner(this.tick)} sending ${this.photo ? `${SNAP_MARK} photo + voice` : 'voice message'}…`, brightness: BRIGHT }
     if (this.notice) return { text: this.notice, brightness: BRIGHT }
     const picture = this.screen === 'thread' && this.visibleMedia() !== null
     const unseen = !this.scroll.following ? `▼ ${this.scroll.unseen ? `${this.scroll.unseen} new · ` : ''}${picture ? 'tap: view image' : 'tap for latest'}   ` : ''
@@ -1388,7 +1418,7 @@ export class GlassesController {
 
   /** A message recorded here is recording, held, queued or sending: its destination must not change under it. */
   private composeLocked() {
-    return this.recorder.busy || this.sending || !!this.hold || !!this.queued
+    return this.recorder.busy || this.sending || !!this.hold || !!this.queued || this.snapping
   }
 
   /** Switch the machine a new thread starts on, in the same order as the phone's Machines list. */
@@ -1442,7 +1472,7 @@ export class GlassesController {
     ].map(line => fitWidth(line, FULL_W - 8)).join('\n')
     return this.draw('compose', [
       { slot: 'head', x: 0, y: rowY(0), w: FULL_W, h: rowsH(1), text: this.composeKind === 'page' ? '+ New page' : '+ New thread', brightness: BRIGHT },
-      { slot: 'status', x: 0, y: rowY(1), w: FULL_W, h: rowsH(1), text: this.recorder.busy || this.sending || this.hold || this.notice ? status.text : multi ? 'swipe to change · tap: machine/project' : 'swipe to change project · double tap back', brightness: this.recorder.busy || this.sending || this.hold || this.notice ? status.brightness : DIM },
+      { slot: 'status', x: 0, y: rowY(1), w: FULL_W, h: rowsH(1), text: this.recorder.busy || this.sending || this.hold || this.snapping || this.notice ? status.text : multi ? 'swipe to change · tap: machine/project' : 'swipe to change project · double tap back', brightness: this.recorder.busy || this.sending || this.hold || this.snapping || this.notice ? status.brightness : DIM },
       { slot: 'body', x: 0, y: rowY(3), w: FULL_W, h: rowsH(7), text: body, brightness: MID },
     ], this.voiceMenu())
   }
@@ -1549,9 +1579,107 @@ export class GlassesController {
 
   /** The glasses menu (tap, then long press) on screens that can record. */
   private voiceMenu(): Array<[number, string]> {
-    if (this.hold) return [[MENU_CANCEL_SEND, 'Cancel voice send']]
+    if (this.hold) return [[MENU_CANCEL_SEND, this.photo ? 'Cancel photo + voice' : 'Cancel voice send']]
     if (this.latched && this.recorder.busy) return [[MENU_SEND_NOW, 'Send recording'], [MENU_DISCARD, 'Discard recording']]
-    return [[MENU_RECORD, 'Record hands-free']]
+    return [[MENU_RECORD, 'Record hands-free'], ...(this.snapOrigin() ? [[MENU_SNAP, 'Snap & Ask'] as [number, string]] : [])]
+  }
+
+  /** Where a Snap & Ask started here would go: the open thread or this compose screen. Null elsewhere. */
+  private snapOrigin(): string | null {
+    if (this.screen === 'compose') return `compose:${this.composeSession}`
+    if (this.screen === 'thread' && this.current) return `thread:${keyOf(this.current)}`
+    return null
+  }
+
+  /** The full destination of a Snap & Ask started now, or null if there is nowhere to send it. */
+  private snapDestination(): SnapDestination | null {
+    const screen = this.snapOrigin()
+    const machine = this.screen === 'compose' ? this.fleet.defaultMachine : this.current && this.machineOf(this.current)
+    return screen && machine ? { screen, machineId: machine.id, pairing: pairingOf(machine) } : null
+  }
+
+  /** Whether the machine the photo was taken for is still paired the same way (not removed, not re-paired). */
+  private pairingHolds(dest: SnapDestination): boolean {
+    const machine = this.fleet.machine(dest.machineId)
+    return !!machine && pairingOf(machine) === dest.pairing
+  }
+
+  /** Whether a Snap & Ask started now would go exactly where `dest` says. */
+  private destinationHolds(dest: SnapDestination): boolean {
+    const now = this.snapDestination()
+    return !!now && now.screen === dest.screen && now.machineId === dest.machineId && now.pairing === dest.pairing
+  }
+
+  /**
+   * Snap & Ask: a photo from the phone's camera, then a spoken question about it, sent together to this
+   * thread (or as a new thread from the compose screen). The question records hands-free, because the
+   * menu that started it is not a held touchpad: tap sends, and the usual grace period and cancel apply.
+   * The destination, pairing included, is fixed before the camera opens; if any of it changes before the
+   * upload, the photo is discarded rather than sent somewhere else.
+   */
+  private async snapAndAsk() {
+    const dest = this.snapDestination()
+    if (!dest || this.snapping || this.hold || this.recorder.busy || this.sending || this.queued) return
+    this.snapping = true
+    this.snapDest = dest
+    const run = ++this.snapRun
+    this.clearNotice()
+    // The host may never answer; the glasses must not stay locked on the camera. Armed before the "opening
+    // camera" screen renders, so a render that hangs is covered too.
+    const deadline = setTimeout(() => {
+      if (run !== this.snapRun) return
+      this.abandonSnap()
+      void this.showNotice('Camera took too long. Snap & Ask cancelled.', 3500)
+    }, SNAP_CAPTURE_MS)
+    await this.refresh()
+    // Cancelled (double tap, unpair, exit, deadline) while the screen rendered: never open the camera.
+    if (run !== this.snapRun) return clearTimeout(deadline)
+    let attachment: Attachment | null
+    try {
+      attachment = await takePhoto(this.bridge)
+    } catch (error) {
+      clearTimeout(deadline)
+      if (run !== this.snapRun) return
+      this.snapping = false
+      this.snapDest = null
+      return this.showNotice(error instanceof CameraUnavailableError ? 'Camera unavailable on this phone.' : error, 5000)
+    }
+    clearTimeout(deadline)
+    if (run !== this.snapRun) return // abandoned meanwhile
+    this.snapping = false
+    this.snapDest = null
+    if (!attachment) return this.showNotice('No photo returned.', 2500)
+    // The phone's camera took a while: the glasses may have moved on, or the phone changed or re-paired the
+    // machine. The photo is only for where it was taken.
+    if (this.snapOrigin() !== dest.screen) return this.showNotice('Photo discarded: you left that screen.', 3500)
+    if (!this.destinationHolds(dest)) return this.showNotice('Photo discarded: its machine changed.', 3500)
+    this.photo = { attachment, dest }
+    await this.startHandsFree()
+    if (!this.recorder.busy) this.photo = null // the mic did not open; startRecording said why
+  }
+
+  /** Gives up on the photo the camera is taking: whatever it returns later is ignored. */
+  private abandonSnap() {
+    this.snapRun++
+    this.snapping = false
+    this.snapDest = null
+  }
+
+  /**
+   * After the fleet changes: a Snap & Ask, its recording, or a voice send waiting out its grace period
+   * whose machine was removed (or, for a photo, paired again) is dropped rather than left pending.
+   */
+  private dropOrphanedSends() {
+    if (this.snapping && this.snapDest && !this.pairingHolds(this.snapDest)) {
+      this.abandonSnap()
+      void this.showNotice('Snap & Ask cancelled: its machine was removed.', 3500)
+    }
+    const queued = this.queued
+    const queuedMachine = !queued ? undefined : queued.kind === 'page' ? queued.page.machineId : queued.machineId
+    const queuedGone = !!queuedMachine && !this.fleet.machine(queuedMachine)
+    const photoGone = !!this.photo && !this.pairingHolds(this.photo.dest)
+    if (this.hold && (queuedGone || photoGone)) this.hold.cancel()
+    else if (photoGone && this.recorder.busy) void this.cancelRecording('Photo and question discarded: its machine was removed.')
   }
 
   private async startHandsFree() {
@@ -1562,7 +1690,7 @@ export class GlassesController {
   }
 
   private async startRecording() {
-    if (this.hold) return
+    if (this.hold || this.snapping) return
     if (this.screen === 'answer' && this.answer?.request.kind !== 'question') return
     const onPage = this.screen === 'list' && this.page !== null && isThreadPage(this.page)
     if ((this.screen !== 'thread' && this.screen !== 'compose' && this.screen !== 'answer' && !onPage) || this.sending) return
@@ -1586,11 +1714,21 @@ export class GlassesController {
   private async stopAndSend() {
     this.latched = false
     const recording = await this.recorder.release()
-    if (!recording) return this.refresh()
+    // A Snap & Ask photo goes with this recording or not at all.
+    const photo = this.photo
+    if (!recording) { this.photo = null; return this.refresh() }
     // Nothing is uploaded unless it is audible speech.
     const problem = audioProblem(recording.pcm)
-    if (problem) return this.showNotice(AUDIO_PROBLEM_TEXT[problem])
+    if (problem) { this.photo = null; return this.showNotice(AUDIO_PROBLEM_TEXT[problem]) }
     const ms = durationMs(recording.pcm)
+    if (photo && this.snapOrigin() !== photo.dest.screen) {
+      this.photo = null
+      return this.showNotice('Photo and question discarded: you left that screen.', 4000)
+    }
+    if (photo && !this.destinationHolds(photo.dest)) {
+      this.photo = null
+      return this.showNotice('Photo and question discarded: its machine changed.', 4000)
+    }
 
     const wav = pcm16ToWav(recording.pcm)
     // A spoken answer to the current question.
@@ -1605,14 +1743,16 @@ export class GlassesController {
     if (!target) return this.showNotice('This thread is no longer available.')
     this.queued = target
     try {
-      await this.deliver(target, wav, ms)
+      await this.deliver(target, wav, ms, photo ?? undefined)
     } finally {
       if (this.queued === target) this.queued = null
+      if (this.photo === photo) this.photo = null
     }
   }
 
   /** The grace period, then the send. */
-  private async deliver(target: VoiceTarget, wav: Uint8Array, ms: number) {
+  private async deliver(target: VoiceTarget, wav: Uint8Array, ms: number, snap?: { attachment: Attachment; dest: SnapDestination }) {
+    const photo = snap?.attachment
     // A grace period to change your mind (set on the phone; 0 sends at once). A swipe sends now; tap, then
     // hold cancels (as does Cancel voice send in the menu that gesture opens). A tap with nothing after it
     // discards the message once the wait limit passes, so a stray tap cannot leave it queued for ever.
@@ -1625,18 +1765,33 @@ export class GlassesController {
       if (this.hold === hold) this.hold = null
       if (result !== 'sent') {
         this.cancelledAt = Date.now()
-        return this.showNotice(result === 'expired' ? 'Voice message discarded (no action).' : 'Cancelled. Nothing was sent.', 3000)
+        this.photo = null
+        return this.showNotice(result === 'expired' ? `${photo ? 'Photo and voice' : 'Voice message'} discarded (no action).` : 'Cancelled. Nothing was sent.', 3000)
       }
     }
 
     this.sending = true
     await this.refresh()
+    // Last check before anything is uploaded: the photo goes to the pairing it was taken for, or nowhere.
+    // (The target was fixed from the same destination when the recording stopped.)
+    if (snap && (!this.pairingHolds(snap.dest) || (target.kind !== 'page' && target.machineId !== snap.dest.machineId))) {
+      this.sending = false
+      this.photo = null
+      return this.showNotice('Photo and question discarded: its machine was removed or paired again.', 4000)
+    }
+    // Uploading is several round trips; the pairing is checked again right before each POST, so an unpair
+    // or re-pair during preparation cannot let the old session send the photo.
+    const stillValid = snap ? () => this.pairingHolds(snap.dest) : undefined
     try {
-      if (target.kind === 'new') await this.sendNewThread(target, wav)
+      if (target.kind === 'new') await this.sendNewThread(target, wav, photo, stillValid)
       else if (target.kind === 'page') await this.sendToPage(target.page, wav)
-      else await this.sendReply(target, wav, ms)
+      else await this.sendReply(target, wav, ms, photo, stillValid)
     } catch (error) {
       this.sending = false
+      if (error instanceof DestinationChangedError) {
+        this.photo = null
+        return this.showNotice(error.message, 4000)
+      }
       await this.showNotice(error, 8000)
     }
   }
@@ -1661,7 +1816,7 @@ export class GlassesController {
     return { kind: 'reply', machineId: thread.machineId, thread }
   }
 
-  private async sendReply(target: Extract<VoiceTarget, { kind: 'reply' }>, wav: Uint8Array, ms: number) {
+  private async sendReply(target: Extract<VoiceTarget, { kind: 'reply' }>, wav: Uint8Array, ms: number, photo?: Attachment, stillValid?: StillValid) {
     const machine = this.fleet.machine(target.machineId)
     if (!machine) {
       this.sending = false
@@ -1670,12 +1825,13 @@ export class GlassesController {
     // Missing from the thread list is not proof the thread is gone (a reconnect can bring back a filtered
     // list), so send anyway; if the server has really lost it, it rejects the send and that error shows.
     const thread = machine.thread(target.thread.id) ?? target.thread
-    await machine.sendVoice(thread, wav, voiceText(this.fleet.state.settings))
+    const prompt = voiceText(this.fleet.state.settings)
+    await machine.sendVoice(thread, wav, photo ? `${prompt}\n\n${PHOTO_TEXT}` : prompt, photo, stillValid)
     this.sending = false
     const here = this.screen === 'thread' && this.current !== null && keyOf(this.current) === keyOf(thread)
     if (here) {
       this.scroll = jumpToBottom(this.scroll)
-      await this.showNotice(`● sent ${(ms / 1000).toFixed(1)}s of audio, waiting for reply`)
+      await this.showNotice(`● sent ${photo ? `${SNAP_MARK} photo + ` : ''}${(ms / 1000).toFixed(1)}s of audio, waiting for reply`)
     } else {
       await this.showNotice(`● sent to ${thread.title}`, 3000)
     }
@@ -1695,7 +1851,7 @@ export class GlassesController {
     await this.showNotice('● sent, the page will update', 3000)
   }
 
-  private async sendNewThread(target: Extract<VoiceTarget, { kind: 'new' }>, wav: Uint8Array) {
+  private async sendNewThread(target: Extract<VoiceTarget, { kind: 'new' }>, wav: Uint8Array, photo?: Attachment, stillValid?: StillValid) {
     const machine = target.machineId ? this.fleet.machine(target.machineId) : undefined
     if (!machine) throw new Error('No T3 machine paired.')
     // Only what was captured when the recording stopped: the phone may have changed project or machine since.
@@ -1703,9 +1859,11 @@ export class GlassesController {
     const { forPage, updates, settings, project } = target
     const stamp = new Date().toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
     const title = forPage ? `Glasses page ${stamp}` : `Glasses ${stamp}`
+    const spoken = photo ? `${voiceText(settings)}\n\n${PHOTO_TEXT}` : voiceText(settings)
     const threadId = await machine.launch({
-      settings, title, text: forPage ? `${pagePrompt(updates)}\n\n${voiceText(settings)}` : voiceText(settings),
+      settings, title, text: forPage ? `${pagePrompt(updates)}\n\n${spoken}` : spoken,
       attachment: { name: `voice-${Date.now()}.wav`, mimeType: 'audio/wav', bytes: wav },
+      ...(photo ? { photo, stillValid } : {}),
     })
     // `sending` stays set until the screen is settled, so the phone cannot open a thread in between. Even so,
     // only take over the screen if the compose screen this was recorded on is still the one showing.
@@ -1741,6 +1899,7 @@ export class GlassesController {
 
   private async cancelRecording(reason?: string) {
     this.latched = false
+    this.photo = null
     await this.recorder.cancel()
     if (reason) await this.showNotice(reason, 2500)
     else await this.refresh()
@@ -1766,8 +1925,10 @@ export class GlassesController {
     const list = typeOf(event.listEvent)
     const any = (type: EventType) => sys === type || text === type || list === type
 
+    // The app is closing: nothing pending may go out later, and nothing may stay locked.
     if (any(T.SYSTEM_EXIT_EVENT) || any(T.ABNORMAL_EXIT_EVENT)) {
       this.hold?.cancel()
+      if (this.snapping) this.abandonSnap()
       void this.cancelRecording()
       return
     }
@@ -1806,6 +1967,8 @@ export class GlassesController {
         this.jumpToTop()
       } else if (item === MENU_RECORD) {
         void this.startHandsFree()
+      } else if (item === MENU_SNAP) {
+        void this.snapAndAsk()
       } else if (item === MENU_SEND_NOW) {
         void this.stopAndSend()
       } else if (item === MENU_DISCARD) {
@@ -1832,6 +1995,11 @@ export class GlassesController {
     }
     if (any(T.FOREGROUND_ENTER_EVENT)) { void this.fleet.machine(this.current?.machineId ?? this.fleet.defaultMachine?.id)?.poll(); return }
 
+    // The phone's camera is open: a double tap gives up on it (the host may never answer).
+    if (this.snapping) {
+      if (any(T.DOUBLE_CLICK_EVENT)) { this.abandonSnap(); void this.showNotice('Snap & Ask cancelled.', 2500) }
+      return
+    }
     if (any(T.DOUBLE_CLICK_EVENT)) {
       // Double taps while talking are usually dismissing notifications. Pause on the first; while
       // paused, ignore them so the recording survives a stack of notifications.

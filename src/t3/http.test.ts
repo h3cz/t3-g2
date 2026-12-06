@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest'
-import { uploadUrl } from './http'
+import { describe, expect, it, vi } from 'vitest'
+import { uploadAttachment, uploadUrl } from './http'
+import type { Net } from '../net'
 
 describe('uploadUrl', () => {
   const origin = 'https://mac.tail.ts.net'
@@ -21,5 +22,44 @@ describe('uploadUrl', () => {
     ]) {
       expect(() => uploadUrl(origin, bad)).toThrow(/rejected/)
     }
+  })
+})
+
+describe('uploadAttachment never follows the upload off the paired origin', () => {
+  const session = { origin: 'https://mac.tail.ts.net', accessToken: 't', expiresAt: Number.MAX_SAFE_INTEGER, scope: '' }
+  const bytes = new Uint8Array([1, 2, 3])
+  /** A transport answering every request with `make()`, recording what it was asked. */
+  const netWith = (make: () => Response | Promise<Response>) => {
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => make())
+    return { net: { fetch, WebSocket, inEven: false } as unknown as Net, fetch }
+  }
+  /** A Response whose read-only fields (url, redirected) are what a transport reported. */
+  const reported = (status: number, fields: Partial<Pick<Response, 'url' | 'redirected' | 'type'>>) =>
+    Object.defineProperties(new Response(null, { status }), Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, { value: v }])))
+
+  it('asks the transport to refuse redirects', async () => {
+    const { net, fetch } = netWith(() => new Response(null, { status: 200 }))
+    await uploadAttachment(net, session, '/api/attachments/x', bytes)
+    expect(fetch.mock.calls[0][1]?.redirect).toBe('error')
+  })
+
+  it('fails when the transport followed a redirect anyway (the native shim may ignore the option)', async () => {
+    const { net } = netWith(() => reported(200, { redirected: true, url: 'https://mac.tail.ts.net/api/attachments/y' }))
+    await expect(uploadAttachment(net, session, '/api/attachments/x', bytes)).rejects.toThrow(/redirected/)
+  })
+
+  it('fails when the final URL is on another origin', async () => {
+    const { net } = netWith(() => reported(200, { url: 'https://evil.example/collect' }))
+    await expect(uploadAttachment(net, session, '/api/attachments/x', bytes)).rejects.toThrow(/redirected/)
+  })
+
+  it('fails on an unfollowed 3xx or an opaque redirect', async () => {
+    await expect(uploadAttachment(netWith(() => new Response(null, { status: 307, headers: { location: 'https://evil.example' } })).net, session, '/a', bytes)).rejects.toThrow(/redirected/)
+    await expect(uploadAttachment(netWith(() => reported(200, { type: 'opaqueredirect' })).net, session, '/a', bytes)).rejects.toThrow(/redirected/)
+  })
+
+  it('fails when the transport refused the redirect', async () => {
+    const { net } = netWith(() => Promise.reject(new TypeError('Failed to fetch')))
+    await expect(uploadAttachment(net, session, '/a', bytes)).rejects.toThrow(/Upload failed/)
   })
 })

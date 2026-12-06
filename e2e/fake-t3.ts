@@ -83,6 +83,8 @@ export class FakeT3 {
   readonly http: Recorded[] = []
   /** Every RPC request sent over a socket. */
   readonly rpcs: RpcCall[] = []
+  /** The bytes of every attachment uploaded, by upload path. */
+  readonly uploads: Array<{ origin: string; path: string; bytes: Buffer }> = []
 
   /** RPC tags whose answers are held back until released (to catch the app mid-request). */
   private gates = new Map<string, Promise<void>>()
@@ -144,7 +146,10 @@ export class FakeT3 {
       const t = m.threads.find(x => x.id === decodeURIComponent(thread[1]))
       return t ? json(threadSnapshot(t)) : json({ error: 'no such thread' }, 404)
     }
-    if (method === 'POST' && path.startsWith('/api/attachments/')) return json({})
+    if (method === 'POST' && path.startsWith('/api/attachments/')) {
+      this.uploads.push({ origin: m.origin, path, bytes: request.postDataBuffer() ?? Buffer.alloc(0) })
+      return json({})
+    }
     return json({ error: 'not faked' }, 404)
   }
 

@@ -8,7 +8,7 @@ import {
   runTaskNow, setTaskEnabled, useResetCredit, type Insights,
 } from './insights'
 import type { ResetTarget } from './limits'
-import { launchThread, type LaunchInput } from './launch'
+import { launchThread, type Attachment, type LaunchInput, type StillValid } from './launch'
 import { isBusy, isGlassesThread, isOtherThread, toPinned } from './pinned'
 import { rpc, warmRpc } from './rpc'
 import { parseServerConfig, type ServerConfig } from './serverConfig'
@@ -297,8 +297,8 @@ export class Machine {
     return { close() { closed = true; handle?.close(); clearInterval(poller) } }
   }
 
-  sendVoice(thread: { id: string; status: ThreadStatus }, wav: Uint8Array, prompt: string) {
-    return this.guard(() => sendVoiceMessage(this.net, this.session, thread, wav, prompt))
+  sendVoice(thread: { id: string; status: ThreadStatus }, wav: Uint8Array, prompt: string, photo?: Attachment, stillValid?: StillValid) {
+    return this.guard(() => sendVoiceMessage(this.net, this.session, thread, wav, prompt, photo, undefined, stillValid))
   }
 
   respond(threadId: string, requestId: string, response: RequestResponse) {
