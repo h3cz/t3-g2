@@ -150,4 +150,15 @@ describe('asking T3 for a picture', () => {
     await expect(fetchMedia(net, session, 't1', attachment, 20)).rejects.toThrow(MEDIA_ERRORS.tooBig)
     await vi.waitFor(() => expect(cancelled).toBe(true))
   })
+
+  it('a signing failure says a fixed message, but a lost session stays typed', async () => {
+    const { AuthError } = await import('./http')
+    const { net, fetch } = netWith(() => new Response('x'))
+    rpc.mockRejectedValueOnce(new Error('internal: /Users/me/secret/path not allowed'))
+    const error = await fetchMedia(net, session, 't1', attachment).catch((e: Error) => e)
+    expect((error as Error).message).toBe(MEDIA_ERRORS.sign)
+    rpc.mockRejectedValueOnce(new AuthError())
+    await expect(fetchMedia(net, session, 't1', attachment)).rejects.toBeInstanceOf(AuthError)
+    expect(fetch).not.toHaveBeenCalled()
+  })
 })

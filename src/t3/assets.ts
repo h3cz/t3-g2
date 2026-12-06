@@ -19,6 +19,7 @@ export const MEDIA_ERRORS = {
   noLink: 'T3 did not give a usable link to the file.',
   gone: 'The file is gone or the link expired.',
   refused: 'T3 refused the file link. Try again.',
+  sign: 'T3 could not make a link to the file.',
   failed: 'Could not download the file.',
 } as const
 
@@ -117,7 +118,15 @@ export async function fetchMedia(net: Net, session: Session, threadId: string, s
   if (source.type === 'attachment' && source.sizeBytes !== undefined && source.sizeBytes > max) throw new Error(MEDIA_ERRORS.tooBig)
   const resource = assetResource(threadId, source)
   if (!resource) throw new Error(MEDIA_ERRORS.openOnPhone)
-  const minted = await rpc<{ relativeUrl?: unknown }>(net, session, 'assets.createUrl', { resource })
+  let minted: { relativeUrl?: unknown } | undefined
+  try {
+    minted = await rpc<{ relativeUrl?: unknown }>(net, session, 'assets.createUrl', { resource })
+  } catch (error) {
+    // The session itself was refused: kept typed so the pairing is handled. Anything else the server
+    // said is replaced by a fixed message.
+    if (error instanceof AuthError) throw error
+    throw new Error(MEDIA_ERRORS.sign)
+  }
   signal?.throwIfAborted()
   const url = signedAssetUrl(session.origin, minted?.relativeUrl)
   if (!url) throw new Error(MEDIA_ERRORS.noLink)
