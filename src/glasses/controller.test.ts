@@ -2335,6 +2335,7 @@ describe('smart quick replies: answers suggested from the agent\'s last message'
 
   const MENU_QUICK = 40
   const MENU_SMART = 50
+  const MENU_REPLY_MODE = 45
   const at = '2026-12-06T10:00:00.000Z'
   const user = (id: string, text: string): ThreadMessage => ({ id, role: 'user', text, streaming: false, createdAt: at })
   const agent = (id: string, text: string, streaming = false): ThreadMessage => ({ id, role: 'assistant', text, streaming, createdAt: at })
@@ -2359,9 +2360,10 @@ describe('smart quick replies: answers suggested from the agent\'s last message'
     return { g, sendText, update }
   }
 
-  it('suggestions come first, marked, then the fixed replies, all within 10 items', async () => {
+  it('suggestions come first, marked, then the fixed replies and the Replies switch, all within 10 items', async () => {
     const { g } = await openA([user('u1', 'theme it'), agent('a1', 'I can theme either side.\n\nThemes: glasses look, phone colours, or both?')])
-    expect(names(g)).toEqual(['Record hands-free', 'Snap & Ask', '▷ Glasses look', '▷ Phone colours', '▷ Both', 'Continue', 'Ship it', 'Explain briefly', 'Stop and summarize'])
+    expect(names(g)).toEqual(['Record hands-free', 'Snap & Ask', '▷ Glasses look', '▷ Phone colours', '▷ Both', 'Continue', 'Ship it', 'Explain briefly', 'Stop and summarize', 'Replies: Both'])
+    expect(menuOf(g).at(-1)).toEqual([MENU_REPLY_MODE, 'Replies: Both'])
     expect(menuOf(g).slice(2, 5).map(([id]) => id)).toEqual([MENU_SMART, MENU_SMART + 1, MENU_SMART + 2])
     expect(menuOf(g).length).toBeLessThanOrEqual(10)
     for (const name of names(g)) expect(new TextEncoder().encode(name).length).toBeLessThanOrEqual(32)
@@ -2388,13 +2390,13 @@ describe('smart quick replies: answers suggested from the agent\'s last message'
   it('a menu full of actions keeps the first two fixed replies: suggestions give way', async () => {
     const options = 'Pick one:\n1. Alpha\n2. Beta\n3. Gamma\n4. Delta'
     const { g } = await openA([agent('a1', options)])
-    // Voice (2) + 4 suggestions + 4 fixed = 10.
-    expect(names(g)).toEqual(['Record hands-free', 'Snap & Ask', '▷ 1. Alpha', '▷ 2. Beta', '▷ 3. Gamma', '▷ 4. Delta', 'Continue', 'Ship it', 'Explain briefly', 'Stop and summarize'])
-    // Five fixed replies: suggestions take only the room left, and every fixed reply stays.
+    // Voice (2) + 3 suggestions + 4 fixed + the Replies switch = 10.
+    expect(names(g)).toEqual(['Record hands-free', 'Snap & Ask', '▷ 1. Alpha', '▷ 2. Beta', '▷ 3. Gamma', 'Continue', 'Ship it', 'Explain briefly', 'Stop and summarize', 'Replies: Both'])
+    // Five fixed replies: suggestions take only the room left (the two kept anyway), and every fixed reply stays.
     const h = await openA([agent('a1', options)])
     h.g.state.settings = { ...h.g.state.settings, quickReplies: ['One', 'Two', 'Three', 'Four', 'Five'] }
     await h.update({})
-    expect(names(h.g)).toEqual(['Record hands-free', 'Snap & Ask', '▷ 1. Alpha', '▷ 2. Beta', '▷ 3. Gamma', 'One', 'Two', 'Three', 'Four', 'Five'])
+    expect(names(h.g)).toEqual(['Record hands-free', 'Snap & Ask', '▷ 1. Alpha', '▷ 2. Beta', 'One', 'Two', 'Three', 'Four', 'Five', 'Replies: Both'])
   })
 
   it('with an alert and a picture taking room, a yes/no pair still shows and only the last fixed replies give way', async () => {
@@ -2407,6 +2409,58 @@ describe('smart quick replies: answers suggested from the agent\'s last message'
     // Hardly any room: the first two fixed replies win.
     expect(peek.quickMenu(2).map(([, name]) => name)).toEqual(['One', 'Two'])
     expect(peek.quickMenu(3).map(([, name]) => name)).toEqual(['▷ Yes', 'One', 'Two'])
+  })
+
+  it('the Replies item cycles Both, Smart only, Default only, and the menu follows each', async () => {
+    const { g, sendText } = await openA([agent('a1', 'Want me to open a PR?')])
+    expect(g.state.settings.quickReplyMode).toBe('both')
+    expect(names(g)).toEqual(expect.arrayContaining(['▷ Yes, do it', '▷ No', 'Continue', 'Replies: Both']))
+
+    await g.input.menu(MENU_REPLY_MODE)
+    await vi.advanceTimersByTimeAsync(400)
+    expect(g.state.settings.quickReplyMode).toBe('smart')
+    expect(g.peek.notice).toBe('Quick replies: Smart only')
+    // Suggestions only: no fixed reply, and the switch still last.
+    expect(names(g)).toEqual(['Record hands-free', 'Snap & Ask', '▷ Yes, do it', '▷ No', 'Replies: Smart only'])
+
+    await g.input.menu(MENU_REPLY_MODE)
+    await vi.advanceTimersByTimeAsync(400)
+    expect(g.state.settings.quickReplyMode).toBe('fixed')
+    expect(names(g)).toEqual(['Record hands-free', 'Snap & Ask', 'Continue', 'Ship it', 'Explain briefly', 'Stop and summarize', 'Replies: Default only'])
+    await g.input.menu(MENU_QUICK)
+    expect(sendText.mock.calls.at(-1)?.[1]).toBe('Continue')
+
+    await g.input.menu(MENU_REPLY_MODE)
+    await vi.advanceTimersByTimeAsync(400)
+    expect(g.state.settings.quickReplyMode).toBe('both')
+    expect(names(g).at(-1)).toBe('Replies: Both')
+    for (const name of ['Replies: Both', 'Replies: Smart only', 'Replies: Default only']) expect(new TextEncoder().encode(name).length).toBeLessThanOrEqual(32)
+  })
+
+  it('Smart only falls back to the fixed replies when the last message suggests nothing', async () => {
+    const { g, update } = await openA([agent('a1', 'Done. The build is green and the branch is pushed.')])
+    g.state.settings = { ...g.state.settings, quickReplyMode: 'smart' }
+    await update({})
+    expect(names(g)).toEqual(['Record hands-free', 'Snap & Ask', 'Continue', 'Ship it', 'Explain briefly', 'Stop and summarize', 'Replies: Smart only'])
+    // Something to answer arrives: the suggestions replace the fixed replies.
+    await update({ messages: [agent('a1', 'Done.'), user('u2', 'and the PR?'), agent('a2', 'Want me to open a PR?')] })
+    expect(names(g)).toEqual(['Record hands-free', 'Snap & Ask', '▷ Yes, do it', '▷ No', 'Replies: Smart only'])
+  })
+
+  it('Smart only keeps a suggestion that repeats a fixed reply, since the fixed one is not shown', async () => {
+    const { g, update } = await openA([agent('a1', 'Should I continue or stop?')])
+    expect(names(g).filter(n => n.startsWith('▷'))).toEqual(['▷ Stop'])
+    g.state.settings = { ...g.state.settings, quickReplyMode: 'smart' }
+    await update({})
+    expect(names(g).filter(n => n.startsWith('▷'))).toEqual(['▷ Continue', '▷ Stop'])
+  })
+
+  it('while recording, the menu has no Replies switch', async () => {
+    const { g } = await openA([agent('a1', 'Want me to open a PR?')])
+    const peek = g.controller as unknown as { threadMenu(): Array<[number, string]>; recorder: { busy: boolean } }
+    expect(peek.threadMenu().map(([id]) => id)).toContain(MENU_REPLY_MODE)
+    Object.defineProperty(peek.recorder, 'busy', { get: () => true, configurable: true })
+    expect(peek.threadMenu().map(([id]) => id)).not.toContain(MENU_REPLY_MODE)
   })
 
   it('no suggestions while the agent works, while a question waits, or after the user replied', async () => {

@@ -28,6 +28,26 @@ export function Toggle({ checked, onChange, label }: { checked: boolean; onChang
   )
 }
 
+/** One of a few choices, side by side. Square, like the rest of this app; a radio group to assistive tech. */
+export function Segmented<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: ReadonlyArray<{ value: T; label: string }>; onChange: (value: T) => void }) {
+  return (
+    <div role="radiogroup" aria-label={label} className="inline-flex bg-surface-lighter p-0.5">
+      {options.map(o => (
+        <button
+          key={o.value}
+          type="button"
+          role="radio"
+          aria-checked={o.value === value}
+          onClick={() => o.value !== value && onChange(o.value)}
+          className={`px-3 py-1.5 text-[14px] leading-tight cursor-pointer transition-colors ${o.value === value ? 'bg-surface text-text' : 'text-text-dim'}`}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  )
+}
+
 export function Section({ label, children, action, note }: { label: string; children: ReactNode; action?: ReactNode; note?: ReactNode }) {
   return (
     <section className="mt-5">

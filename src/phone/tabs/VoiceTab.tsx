@@ -5,14 +5,21 @@ import { Select } from 'even-toolkit/web/select'
 import { Textarea } from 'even-toolkit/web/textarea'
 import { SEND_DELAYS } from '../../audio/hold'
 import type { Fleet, FleetState } from '../../fleet'
-import { DEFAULT_QUICK_REPLIES, DEFAULT_SETTINGS, MAX_QUICK_REPLIES, MAX_QUICK_REPLY, REPLY_FIT, RUNTIME_MODES, type RuntimeMode } from '../../settings'
+import { DEFAULT_QUICK_REPLIES, DEFAULT_SETTINGS, MAX_QUICK_REPLIES, MAX_QUICK_REPLY, QUICK_REPLY_MODES, REPLY_FIT, RUNTIME_MODES, type QuickReplyMode, type RuntimeMode } from '../../settings'
 import { modelOffered, projectOn, SCRATCH } from '../../t3/launch'
 import type { ServerConfig } from '../../t3/serverConfig'
 import { pickGenerateMachine } from '../../glasses/generate'
-import { Row, Section, ToggleRow } from '../ui'
+import { Row, Section, Segmented, ToggleRow } from '../ui'
+
+/** What each mode means, under the switch. */
+const MODE_HINT: Record<QuickReplyMode, string> = {
+  both: 'Suggested answers first, then your replies below.',
+  smart: "Only answers suggested from the agent's last message. When there are none, your replies show instead.",
+  fixed: 'Only your replies below; nothing is suggested.',
+}
 
 /** The canned replies offered in the thread menu on the glasses. Saved a moment after you stop typing. */
-function QuickReplies({ fleet, saved }: { fleet: Fleet; saved: string[] }) {
+function QuickReplies({ fleet, saved, mode }: { fleet: Fleet; saved: string[]; mode: QuickReplyMode }) {
   const [items, setItems] = useState(saved)
   useEffect(() => setItems(saved), [saved.join('\u0000')])
   useEffect(() => {
@@ -25,9 +32,12 @@ function QuickReplies({ fleet, saved }: { fleet: Fleet; saved: string[] }) {
   return (
     <Section
       label="Quick replies"
-      note={`In a thread on the glasses, tap then hold opens the menu: pick one and it is sent as a message. Answers suggested from the agent's last message (options, yes or no) come first, marked ▷; these follow. Up to ${MAX_QUICK_REPLIES}, short enough for the menu. Empty hides them.`}
+      note={`In a thread on the glasses, tap then hold opens the menu: pick one and it is sent as a message. Answers suggested from the agent's last message (options, yes or no) are marked ▷. The menu's last item, Replies, switches what shows. Up to ${MAX_QUICK_REPLIES} replies of your own, short enough for the menu. Empty hides them.`}
       action={items.join() !== DEFAULT_QUICK_REPLIES.join() && <Button size="sm" variant="ghost" onClick={() => setItems([...DEFAULT_QUICK_REPLIES])}>Reset to default</Button>}
     >
+      <Row label="Show" hint={MODE_HINT[mode]}>
+        <Segmented label="Quick replies to show" value={mode} options={QUICK_REPLY_MODES} onChange={quickReplyMode => void fleet.updateSettings({ quickReplyMode })} />
+      </Row>
       {items.map((text, i) => (
         <div key={i} className="bg-surface px-4 py-2 flex items-center gap-3">
           <Input value={text} maxLength={MAX_QUICK_REPLY} onChange={e => change(i, e.target.value)} aria-label={`Quick reply ${i + 1}`} className="min-w-0 flex-1" />
@@ -93,7 +103,7 @@ export function VoiceTab({ fleet, state }: { fleet: Fleet; state: FleetState }) 
         </Row>
       </Section>
 
-      <QuickReplies fleet={fleet} saved={s.quickReplies} />
+      <QuickReplies fleet={fleet} saved={s.quickReplies} mode={s.quickReplyMode} />
 
       <Section
         label="Sent with every voice message"

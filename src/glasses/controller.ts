@@ -9,7 +9,7 @@ import { Recorder } from '../audio/recorder'
 import { AUDIO_PROBLEM_TEXT, audioProblem, durationMs, peak, pcm16ToWav } from '../audio/wav'
 import type { Fleet, FleetState } from '../fleet'
 import { currentStep, emptyLive, type PendingRequest, type ThreadLive } from '../t3/activity'
-import { isThreadPage, pagePrompt, PAGES, threadPageId, voiceText, type NewThreadSettings, type Page, type PageUpdates, type ThreadPage } from '../settings'
+import { isThreadPage, nextQuickReplyMode, pagePrompt, PAGES, quickReplyModeLabel, threadPageId, voiceText, type NewThreadSettings, type Page, type PageUpdates, type ThreadPage } from '../settings'
 import { isMissing, RESET_TEXT, type Insights } from '../t3/insights'
 import { families, limitWarnings, visibleLimits, type LimitAccount } from '../t3/limits'
 import { PHOTO_TEXT, VOICE_ANSWER } from '../t3/send'
@@ -69,6 +69,8 @@ const MENU_PAGE_REFRESH = 11
 const MENU_QUICK = 40
 /** Menu ids for replies suggested from the agent's last message: MENU_SMART + the suggestion's index. */
 const MENU_SMART = 50
+/** Thread menu: cycles which quick replies the menu offers (Both, Smart only, Default only). */
+const MENU_REPLY_MODE = 45
 /** The glasses menu takes at most this many items. */
 const MENU_MAX = 10
 /** Fixed quick replies always kept in the menu ("Continue" never drops out for a suggestion). */
@@ -1278,7 +1280,9 @@ export class GlassesController {
     if (isBusy(fresh.status) || fresh.needsInput) return null
     const message = latestSettledAssistant(this.live.messages)
     if (!message) return null
-    const fixed = this.fleet.state.settings.quickReplies
+    const { quickReplies, quickReplyMode } = this.fleet.state.settings
+    // Smart only shows no fixed reply next to the suggestions, so none is dropped for saying the same.
+    const fixed = quickReplyMode === 'smart' ? [] : quickReplies
     // The whole text is part of the source: an edit to a settled message (even one of the same length)
     // makes new suggestions, and makes the old ones out of date.
     const source = `${keyOf(thread)}:${message.id}:${message.text}`
@@ -2547,10 +2551,16 @@ export class GlassesController {
     return alert?.action ? [[MENU_OPEN_ALERT, alert.action === 'usage' ? 'Open Usage' : `Open: ${alert.text.replace(/^\S+\s/, '')}`]] : []
   }
 
-  /** The thread menu: voice and other actions first, then suggested replies, then the fixed ones. */
+  /**
+   * The thread menu: voice and other actions first, then suggested replies, then the fixed ones, and last
+   * the item that switches which replies show. That item keeps its place within the 10, so it is there
+   * whenever replies could be.
+   */
   private threadMenu(): Array<[number, string]> {
     const actions = [...this.voiceMenu(), ...this.alertMenu(), ...(this.chatData().media.length ? [[MENU_VIEW_IMAGE, 'View newest image'] as [number, string]] : [])]
-    return [...actions, ...this.quickMenu(MENU_MAX - actions.length)]
+    if (this.hold || this.recorder.busy) return [...actions, ...this.quickMenu(MENU_MAX - actions.length)]
+    const mode: [number, string] = [MENU_REPLY_MODE, `Replies: ${quickReplyModeLabel(this.fleet.state.settings.quickReplyMode)}`]
+    return [...actions, ...this.quickMenu(MENU_MAX - actions.length - 1), mode]
   }
 
   /**
@@ -2561,8 +2571,10 @@ export class GlassesController {
   private quickMenu(room: number): Array<[number, string]> {
     this.smartOffer = null
     if (this.hold || this.recorder.busy) return []
-    const fixed = this.fleet.state.settings.quickReplies.slice(0, 5)
-    const smart = this.smartNow()
+    const { quickReplies, quickReplyMode } = this.fleet.state.settings
+    const smart = quickReplyMode === 'fixed' ? null : this.smartNow()
+    // Smart only: the suggestions alone, or the fixed replies when there is nothing to suggest.
+    const fixed = quickReplyMode === 'smart' && smart?.replies.length ? [] : quickReplies.slice(0, 5)
     const fit = Math.max(0, Math.min(MAX_SMART, Math.max(room - fixed.length, Math.min(MIN_SMART, room - Math.min(fixed.length, MIN_FIXED)))))
     const shown = smart ? smart.replies.slice(0, fit) : []
     if (smart && shown.length) this.smartOffer = { source: smart.source, replies: shown }
@@ -2570,6 +2582,14 @@ export class GlassesController {
       ...shown.map((reply, i): [number, string] => [MENU_SMART + i, reply.label]),
       ...fixed.slice(0, Math.max(0, room - shown.length)).map((text, i): [number, string] => [MENU_QUICK + i, text]),
     ]
+  }
+
+  /** The thread menu's Replies item: on to the next mode, saved like a change on the phone. */
+  private async cycleReplyMode() {
+    if (this.screen !== 'thread') return
+    const quickReplyMode = nextQuickReplyMode(this.fleet.state.settings.quickReplyMode)
+    await this.fleet.updateSettings({ quickReplyMode })
+    await this.showNotice(`Quick replies: ${quickReplyModeLabel(quickReplyMode)}`, 2500)
   }
 
   /**
@@ -3045,6 +3065,8 @@ export class GlassesController {
         if (reply) void this.sendQuick(reply)
       } else if (item >= MENU_SMART && item < MENU_SMART + MAX_SMART) {
         void this.sendSmart(item)
+      } else if (item === MENU_REPLY_MODE) {
+        void this.cycleReplyMode()
       } else if (item === MENU_BACK) {
         this.usageDriver = null; this.pageCursor = 0; this.pageTop = 0; this.armed = null
         void this.renderList()
