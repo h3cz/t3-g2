@@ -1,6 +1,8 @@
 # Privacy policy: T3 Code G2
 
-_Last updated: 2026-10-27_
+_Last updated: 2026-12-06_
+
+This policy covers the build published on Even Hub as **T3 Code G2 (h3cz)** (`dev.hecz.t3g2`), maintained at [h3cz/t3-g2](https://github.com/h3cz/t3-g2), a fork of [xrehpicx/t3-g2](https://github.com/xrehpicx/t3-g2) by Raj Sharma.
 
 T3 Code G2 is a client for [T3 Code](https://github.com/pingdotgg/t3code) servers that you run yourself. It has no backend of its own, no accounts, no analytics and no tracking.
 
@@ -33,6 +35,10 @@ Uploads ask the network layer to refuse redirects. Inside the Even app, requests
 
 These stay in the Even Realities app's storage on your phone. Removing a machine in the app deletes its token.
 
+## Your data and your choices
+
+The developer of this app receives none of your data, so there is nothing held by the developer to access, export or delete. Everything the app keeps is on your phone and on your own T3 server: remove a machine in the app to delete its token, revoke the session on your server with `t3 auth session revoke`, or uninstall the app to delete the rest. Data on your T3 server is governed by how you run that server.
+
 ## Contact
 
-Questions or issues: open an issue at https://github.com/xrehpicx/t3-g2/issues
+Questions, problems or security reports about this build: https://github.com/h3cz/t3-g2 . For the original app: https://github.com/xrehpicx/t3-g2/issues
