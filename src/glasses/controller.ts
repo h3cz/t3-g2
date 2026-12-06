@@ -17,10 +17,10 @@ import { SCRATCH } from '../t3/launch'
 import type { Machine, OpenThread } from '../t3/machine'
 import type { ServerConfig } from '../t3/serverConfig'
 import { isBusy } from '../t3/pinned'
-import type { PinnedThread } from '../t3/types'
-import { clipWidth, fitWidth, SAFETY_PX, textWidth, wrapWidth } from './font'
+import type { PinnedThread, ThreadMessage } from '../t3/types'
+import { clipWidth, fitWidth, SAFETY_PX, SCREEN_H, textWidth, wrapWidth } from './font'
 import {
-  age, alignRight, BAR_W, chatsHeader, MARK, plainText, chatBar, chatLines, clock, FULL_W, LIST_ROWS, listLayers,
+  age, alignRight, BAR_W, chatsHeader, MARK, plainText, chatBar, chatView, clock, FULL_W, LIST_ROWS, listLayers,
   listHeader, listStart, levelGlyph, markFor, rowsH, rowY, scrollbar, spinner, TEXT_W, THREAD_BODY_ROWS,
   attentionFirst, buildRows, CLOCK_W, formatClock, listDetail, loadedFor, PAGE_SIZE, TITLE_SIDE_W, titleBadge, SEP_KEY, type ListRow,
   approvalView, choiceLayers, choiceStart, DONE_KEY, questionView, type AnswerView,
@@ -28,10 +28,13 @@ import {
 import { freshWarnings, overBudget, snapshotOf, summarize, threadAlerts, type Alert, type SnapMap } from './alerts'
 import { accountKey, approvalDecisions, askKey, dashboardLines, money, pageDots, pageWindow, taskKey, taskLines, todaySpend, usageAccounts, usageLines, type PageLine, type PageMachine } from './pages'
 import { extractSvg, hashText, renderSvgPng, type RenderedImage } from './svgImage'
+import { MEDIA_MARK, type Media } from './media'
+import { decodeToGray, MediaLoader, type Shown } from './mediaView'
+import { MAX_TILES } from './raster'
 import { contentChanged, initialScroll, jumpToBottom, scrollNewer, scrollOlder, visible, type ScrollState } from './scroll'
 
 type Sdk = typeof import('@evenrealities/even_hub_sdk')
-type Screen = 'status' | 'list' | 'thread' | 'compose' | 'answer'
+type Screen = 'status' | 'list' | 'thread' | 'compose' | 'answer' | 'media'
 
 const SEEN_KEY = 't3g2.seen'
 const NOTICE_MS = 4_500
@@ -87,10 +90,14 @@ const ARM_MS = 6_000
 const MENU_ALLOW = 12
 const MENU_DENY = 13
 const MENU_OPEN_ALERT = 14
+const MENU_VIEW_IMAGE = 15
 const IMAGE_NAME = 'image'
+const imageName = (i: number) => (i ? `${IMAGE_NAME}${i + 1}` : IMAGE_NAME)
 
-/** A picture on a page: a PNG for the glasses' image container. */
+/** A picture on a page: a PNG for one of the glasses' image containers. */
 interface ImageSlot { key: string; x: number; y: number; w: number; h: number; png: Uint8Array }
+/** Where full-screen pictures go: everything under the header row. */
+const MEDIA_BOX = { w: FULL_W, h: SCREEN_H - rowY(1) }
 type Slot = keyof typeof C
 
 /** Text brightness, 0 (dimmest) to 4. */
@@ -159,7 +166,7 @@ export class GlassesController {
   private rendering: Promise<void> = Promise.resolve()
   /** A hands-free recording: started from the menu, so it keeps going after the touchpad is released. */
   private latched = false
-  private latest: { layout: string; boxes: Box[]; menu?: Array<[number, string]>; image?: ImageSlot } | null = null
+  private latest: { layout: string; boxes: Box[]; menu?: Array<[number, string]>; images?: ImageSlot[] } | null = null
   private cursorKey = 'new'
   /** The top-level page the list screen shows. */
   private page: Page | null = null
@@ -254,8 +261,8 @@ export class GlassesController {
       if (fresh) this.current = fresh
       return this.scheduleRender()
     }
-    // Answering or composing is not interrupted by the feed changing underneath it.
-    if (this.screen === 'compose') return
+    // Answering, composing or looking at a picture is not interrupted by the feed changing underneath it.
+    if (this.screen === 'compose' || this.screen === 'media') return
     if (this.screen === 'answer') return this.scheduleRender()
     const unreachable = state.machines.length > 0 && state.machines.every(m => m.link !== 'live' && m.error)
     if (unreachable && !state.threads.length) {
@@ -299,7 +306,8 @@ export class GlassesController {
    * Draws a screen. The first draw of a layout rebuilds the page; later draws with the same layout only
    * push the containers whose text or brightness changed, which is flicker-free and cheap over BLE.
    */
-  private draw(nextLayout: string, nextBoxes: Box[], menu?: Array<[number, string]>, image?: ImageSlot): Promise<void> {
+  private draw(nextLayout: string, nextBoxes: Box[], menu?: Array<[number, string]>, image?: ImageSlot | ImageSlot[]): Promise<void> {
+    const images = (Array.isArray(image) ? image : image ? [image] : []).slice(0, MAX_TILES)
     // Only the newest frame matters: a frame queued behind a slow BLE update is dropped rather than
     // painted late over a newer screen.
     // The firmware takes at most 10 menu items of 32 bytes each, and rejects the whole page otherwise.
@@ -308,7 +316,7 @@ export class GlassesController {
       menu = menu.filter(([id]) => (ids.has(id) ? false : (ids.add(id), true))).slice(0, 10).map(([id, name]) => [id, menuLabel(name)])
     }
     // The menu and picture are only applied when the page is rebuilt, so a change to either is a new layout.
-    const signature = `${nextLayout}|${menu ? menu.map(([id, name]) => `${id}=${name}`).join(',') : ''}|${image?.key ?? ''}`
+    const signature = `${nextLayout}|${menu ? menu.map(([id, name]) => `${id}=${name}`).join(',') : ''}|${images.map(i => i.key).join(',')}`
     // Past the container limit the firmware rejects the whole page and keeps showing the old one, so
     // shed the least important layers instead.
     const boxes = [...nextBoxes]
@@ -318,12 +326,12 @@ export class GlassesController {
       if (at >= 0) boxes.splice(at, 1)
     }
     if (boxes.length > MAX_TEXT_BOXES) console.error('[t3-g2] too many containers on', nextLayout, boxes.length)
-    this.latest = { layout: signature, boxes, menu, image }
+    this.latest = { layout: signature, boxes, menu, images }
     this.rendering = this.rendering.catch(() => {}).then(async () => {
       const frame = this.latest
       if (!frame) return
       this.latest = null
-      const { layout, boxes, menu, image } = frame
+      const { layout, boxes, menu, images } = frame
       if (layout === this.layout && this.created) {
         for (const box of boxes) {
           const text = box.text || ' '
@@ -361,9 +369,9 @@ export class GlassesController {
       const menuObject = menu
         ? new this.sdk.MenuContainerProperty({ menuItems: menu.map(([itemID, itemName]) => new this.sdk.MenuItemProperty({ itemID, itemName })) })
         : undefined
-      const imageObject = image ? [new this.sdk.ImageContainerProperty({
-        xPosition: image.x, yPosition: image.y, width: image.w, height: image.h, containerID: IMAGE_ID, containerName: IMAGE_NAME,
-      })] : undefined
+      const imageObject = images?.length ? images.map((image, i) => new this.sdk.ImageContainerProperty({
+        xPosition: image.x, yPosition: image.y, width: image.w, height: image.h, containerID: IMAGE_ID + i, containerName: imageName(i),
+      })) : undefined
       const page = {
         containerTotalNum: textObject.length + (imageObject?.length ?? 0), textObject,
         ...(imageObject ? { imageObject } : {}), ...(menuObject ? { menuObject } : {}),
@@ -382,7 +390,10 @@ export class GlassesController {
       // The old page is still up if the glasses refused this one. Forget that this layout is showing, so
       // the next frame rebuilds instead of writing new text into the wrong page.
       if (!shown) { this.layout = ''; return }
-      if (image) await this.bridge.updateImageRawData(new this.sdk.ImageRawDataUpdate({ containerID: IMAGE_ID, containerName: IMAGE_NAME, imageData: image.png })).catch(() => undefined)
+      // One at a time: the glasses take a picture over BLE in about a second and do not queue them.
+      for (const [i, image] of (images ?? []).entries()) {
+        await this.bridge.updateImageRawData(new this.sdk.ImageRawDataUpdate({ containerID: IMAGE_ID + i, containerName: imageName(i), imageData: image.png })).catch(() => undefined)
+      }
     })
     return this.rendering
   }
@@ -412,6 +423,7 @@ export class GlassesController {
     if (this.screen === 'list') return this.renderList()
     if (this.screen === 'thread') return this.renderThread()
     if (this.screen === 'compose') return this.renderCompose()
+    if (this.screen === 'media') return this.renderMedia()
   }
 
   // --- list --------------------------------------------------------------------------------
@@ -932,6 +944,8 @@ export class GlassesController {
     if (!machine) return
     this.current = thread
     this.screen = 'thread'
+    this.viewer = null
+    this.loader.cancel()
     this.live = emptyLive()
     this.scroll = initialScroll()
     this.notice = ''
@@ -973,7 +987,8 @@ export class GlassesController {
     }
     if (this.sending) return { text: `${spinner(this.tick)} sending voice message…`, brightness: BRIGHT }
     if (this.notice) return { text: this.notice, brightness: BRIGHT }
-    const unseen = !this.scroll.following ? `▼ ${this.scroll.unseen ? `${this.scroll.unseen} new · ` : ''}tap for latest   ` : ''
+    const picture = this.screen === 'thread' && this.visibleMedia() !== null
+    const unseen = !this.scroll.following ? `▼ ${this.scroll.unseen ? `${this.scroll.unseen} new · ` : ''}${picture ? 'tap: view image' : 'tap for latest'}   ` : ''
     const request = this.live.requests[0]
     if (request && this.scroll.following) {
       const what = request.kind === 'question'
@@ -987,13 +1002,135 @@ export class GlassesController {
       return { text: fitWidth(unseen + what, FULL_W), brightness: BRIGHT }
     }
     if (unseen) return { text: unseen.trim(), brightness: MID }
+    if (picture) return { text: `tap: view image   ·   hold to talk`, brightness: DIM }
     return { text: 'hold to talk   ·   tap+hold: hands-free', brightness: DIM }
   }
 
-  /** Chat lines, naming the sending thread for agent-to-agent messages. */
-  private chat() {
+  /** Chat lines, naming the sending thread for agent-to-agent messages, and where the pictures are. */
+  private chatData() {
+    const gap = this.fleet.state.settings.density !== 'compact'
+    // Several parts of one frame ask for this (lines, scroll, status hint); work it out once per change.
+    if (this.chatCache?.messages === this.live.messages && this.chatCache.gap === gap) return this.chatCache.view
     const machine = this.current && this.machineOf(this.current)
-    return chatLines(this.live.messages, undefined, undefined, id => machine?.shell.threads.get(id)?.title, this.fleet.state.settings.density !== 'compact')
+    const view = chatView(this.live.messages, undefined, undefined, id => machine?.shell.threads.get(id)?.title, gap)
+    this.chatCache = { messages: this.live.messages, gap, view }
+    return view
+  }
+
+  private chatCache: { messages: ThreadMessage[]; gap: boolean; view: ReturnType<typeof chatView> } | null = null
+
+  private chat() { return this.chatData().lines }
+
+  /** The lowest picture line on screen in the thread, as an index into the thread's pictures. */
+  private visibleMedia(): number | null {
+    const { lines, media } = this.chatData()
+    const end = Math.max(0, lines.length - this.scroll.fromBottom)
+    const start = Math.max(0, end - THREAD_BODY_ROWS)
+    const at = media.findLastIndex(m => m.line >= start && m.line < end)
+    return at < 0 ? null : at
+  }
+
+  // --- pictures and HTML, full screen ------------------------------------------------------
+
+  private loader = new MediaLoader(media => {
+    const viewer = this.viewer
+    const machine = viewer && this.fleet.machine(viewer.machineId)
+    if (!viewer || !machine) return Promise.reject(new Error('The thread is no longer open.'))
+    return machine.media(viewer.threadId, media.source)
+  }, MEDIA_BOX, (bytes, mime, box) => this.decodeImage(bytes, mime, box))
+
+  /** Bytes to grey pixels; the WebView's decoder, swapped out by tests that run without one. */
+  private decodeImage = decodeToGray
+
+  /** The picture view: the thread's pictures, which one is showing, and what it shows once loaded. */
+  private viewer: { machineId: string; threadId: string; items: Media[]; index: number; top: number; shown: Shown | null } | null = null
+
+  /** Opens the thread's `index`th picture (default: the newest) full screen. */
+  private openMedia(index?: number) {
+    if (!this.current) return
+    const items = this.chatData().media.map(m => m.media)
+    if (!items.length) return
+    this.viewer = { machineId: this.current.machineId, threadId: this.current.id, items, index: Math.max(0, Math.min(items.length - 1, index ?? items.length - 1)), top: 0, shown: null }
+    this.screen = 'media'
+    this.clearNotice()
+    this.loadMedia()
+  }
+
+  private loadMedia() {
+    const viewer = this.viewer
+    if (!viewer) return
+    const media = viewer.items[viewer.index]
+    viewer.shown = this.loader.cached(media)
+    viewer.top = 0
+    void this.renderMedia()
+    if (viewer.shown) return
+    this.loader.request(media, shown => {
+      if (this.viewer !== viewer || viewer.items[viewer.index].key !== media.key) return
+      viewer.shown = shown
+      if (this.screen === 'media') void this.renderMedia()
+    })
+  }
+
+  private stepMedia(delta: number) {
+    const viewer = this.viewer
+    if (!viewer) return
+    const shown = viewer.shown
+    // An HTML outline scrolls first; at its ends a swipe moves to the next picture.
+    if (shown?.kind === 'text') {
+      const top = Math.max(0, Math.min(this.outline(shown.lines).length - PAGE_ROWS, viewer.top + delta * 2))
+      if (top !== viewer.top) { viewer.top = top; return void this.renderMedia() }
+    }
+    const index = Math.max(0, Math.min(viewer.items.length - 1, viewer.index + delta))
+    if (index === viewer.index) return
+    viewer.index = index
+    this.loadMedia()
+  }
+
+  private closeMedia() {
+    this.loader.cancel()
+    this.viewer = null
+    this.screen = this.current ? 'thread' : 'list'
+    return this.refresh()
+  }
+
+  private outline(lines: string[]): string[] {
+    return lines.flatMap(line => wrapWidth(line, TEXT_W - 8))
+  }
+
+  private renderMedia() {
+    const viewer = this.viewer
+    if (!viewer) return
+    const media = viewer.items[viewer.index]
+    const shown = viewer.shown
+    const count = viewer.items.length > 1 ? `${viewer.index + 1}/${viewer.items.length}` : ''
+    const hint = [count, viewer.items.length > 1 ? 'swipe: next' : '', '2x: back'].filter(Boolean).join(' · ')
+    const hintW = textWidth(hint) + SAFETY_PX + 8
+    const label = media.kind === 'html' ? 'HTML' : 'image'
+    const head: Box[] = [
+      { slot: 'head', x: 0, y: rowY(0), w: FULL_W - hintW, h: rowsH(1), text: fitWidth(`${MEDIA_MARK} ${label}: ${media.name}`, FULL_W - hintW - 8), brightness: BRIGHT },
+      { slot: 'side', x: FULL_W - hintW, y: rowY(0), w: hintW, h: rowsH(1), text: alignRight(hint, hintW), brightness: DIM },
+    ]
+    const layout = `media:${media.key}:${shown?.kind ?? 'loading'}:${hintW}`
+    if (shown?.kind === 'image') {
+      const { prepared } = shown
+      const left = Math.floor((MEDIA_BOX.w - prepared.w) / 2)
+      const top = rowY(1) + Math.floor((MEDIA_BOX.h - prepared.h) / 2)
+      const tiles: ImageSlot[] = prepared.tiles.map((t, i) => ({ key: `${media.key}#${i}`, x: left + t.x, y: top + t.y, w: t.w, h: t.h, png: t.png }))
+      return this.draw(layout, head, undefined, tiles)
+    }
+    if (shown?.kind === 'text') {
+      const lines = this.outline(shown.lines)
+      const bar = scrollbar(lines.length, viewer.top, PAGE_ROWS)
+      const width = FULL_W - (bar.thumb ? BAR_W + 4 : 0)
+      return this.draw(`${layout}:${bar.thumb ? 'bar' : 'nobar'}`, [
+        ...head,
+        { slot: 'body', x: 0, y: rowY(1), w: width, h: rowsH(PAGE_ROWS), text: lines.slice(viewer.top, viewer.top + PAGE_ROWS).map(l => clipWidth(l, width - 6)).join('\n'), brightness: MID },
+        ...(bar.thumb ? this.barBoxes(bar, rowY(1), rowsH(PAGE_ROWS)) : []),
+        { slot: 'status', x: 0, y: rowY(1 + PAGE_ROWS), w: FULL_W, h: rowsH(1), text: fitWidth('text outline of the HTML · the full page is on your phone', FULL_W - 4), brightness: DIM },
+      ])
+    }
+    const body = !shown ? `Loading ${label}…` : `${shown.message}\n\ntap: try again`
+    return this.draw(layout, [...head, { slot: 'body', x: 0, y: rowY(2), w: FULL_W, h: rowsH(7), text: body, brightness: MID }])
   }
 
   /** The time of day at the right end of the header row, or nothing (and no reserved width) when hidden. */
@@ -1029,7 +1166,7 @@ export class GlassesController {
       { slot: 'body', x: 0, y: rowY(1), w: TEXT_W, h: rowsH(rows), text: loading ? 'Loading…' : bottomAnchor(view.lines, rows) || 'No messages yet.', brightness: MID },
       ...this.barBoxes(bar, rowY(1), rowsH(rows)),
       { slot: 'status', x: 0, y: rowY(1 + rows), w: FULL_W, h: rowsH(1), text: fitWidth(status.text, FULL_W - 4), brightness: status.brightness },
-    ], [...this.voiceMenu(), ...this.alertMenu(), ...this.quickMenu()])
+    ], [...this.voiceMenu(), ...this.alertMenu(), ...(this.chatData().media.length ? [[MENU_VIEW_IMAGE, 'View newest image'] as [number, string]] : []), ...this.quickMenu()])
   }
 
   // --- answering ---------------------------------------------------------------------------
@@ -1604,6 +1741,8 @@ export class GlassesController {
         void this.toggleSelectedTask()
       } else if (item === MENU_PAGE_REFRESH) {
         void this.refreshThreadPage()
+      } else if (item === MENU_VIEW_IMAGE) {
+        if (this.screen === 'thread') this.openMedia()
       } else if (item === MENU_OPEN_ALERT) {
         this.followAlert()
       } else if (item === MENU_ALLOW || item === MENU_DENY) {
@@ -1647,6 +1786,7 @@ export class GlassesController {
       if (this.recorder.recording || (this.recorder.busy && !this.recorder.paused)) void this.pauseRecording()
       else if (this.recorder.paused) return
       else if (this.screen === 'answer') void this.closeAnswer()
+      else if (this.screen === 'media') void this.closeMedia()
       else if (this.screen === 'thread') void this.closeThread()
       else if (this.screen === 'compose') { this.screen = 'list'; void this.renderList() }
       else if (this.armed) { this.armed = null; void this.renderList() }
@@ -1658,6 +1798,7 @@ export class GlassesController {
     if (sys === T.LONG_PRESS_EVENT) {
       if (this.latched && !this.recorder.paused) return // hands-free: the touchpad is not held
       this.latched = false // holding to continue a paused hands-free recording goes back to push-to-talk
+      if (this.screen === 'media') return // a picture is being looked at; hold to talk from the thread
       if (this.screen === 'list' && this.page && isThreadPage(this.page)) void this.startRecording()
       else if (this.screen === 'list') { if (this.page === 'pinned' || this.page === 'chats') this.jumpToTop() }
       else void this.startRecording()
@@ -1696,9 +1837,13 @@ export class GlassesController {
       }
       // Tap in a thread: answer what the agent is asking, or jump back to the newest message.
       else if (this.screen === 'thread') {
+        const picture = this.visibleMedia()
         if (this.scroll.following && this.live.requests[0]) void this.openAnswer(this.live.requests[0])
+        else if (picture !== null) this.openMedia(picture)
         else { this.scroll = jumpToBottom(this.scroll); void this.renderThread() }
       }
+      // Tap on a picture that failed to load tries again.
+      else if (this.screen === 'media' && this.viewer?.shown?.kind === 'error') this.loadMedia()
       return
     }
 
@@ -1715,6 +1860,7 @@ export class GlassesController {
         void this.renderList()
       } else if (this.screen === 'list') this.moveCursor(up ? -1 : 1)
       else if (this.screen === 'answer' && this.answer) { this.answer.cursor += up ? -1 : 1; void this.renderAnswer() }
+      else if (this.screen === 'media') this.stepMedia(up ? -1 : 1)
       else if (this.screen === 'compose' && !this.composeLocked()) {
         void (this.composeField === 'machine' && this.fleet.state.machines.length > 1 ? this.cycleComposeMachine(up ? -1 : 1) : this.cycleComposeProject(up ? -1 : 1))
       }

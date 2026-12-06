@@ -1,6 +1,8 @@
 import type { Net } from '../net'
 import { applyEvent, currentStep, type PendingRequest, fromSnapshot as liveFromSnapshot, type ThreadEvent, type ThreadLive } from './activity'
 import { AuthError, fetchThread } from './http'
+import { fetchMedia, type FetchedMedia } from './assets'
+import type { MediaSource } from '../glasses/media'
 import {
   DIAGNOSTICS_SCOPE, emptyInsights, hasScope, PROVIDERS_SCOPE, readHost, readLimits, readScheduled, readUsage,
   runTaskNow, setTaskEnabled, useResetCredit, type Insights,
@@ -301,6 +303,11 @@ export class Machine {
 
   respond(threadId: string, requestId: string, response: RequestResponse) {
     return this.guard(() => respondToRequest(this.net, this.session, threadId, requestId, response))
+  }
+
+  /** A picture or HTML file from a thread, fetched from this server only. */
+  media(threadId: string, source: MediaSource): Promise<FetchedMedia> {
+    return this.guard(() => fetchMedia(this.net, this.session, threadId, source))
   }
 
   sendText(thread: { id: string; status: ThreadStatus }, text: string) {

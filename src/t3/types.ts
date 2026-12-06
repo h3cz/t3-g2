@@ -33,6 +33,15 @@ export interface ShellSnapshot {
   projects: ProjectShell[]
 }
 
+/** A file on a message, as T3 stores it. The bytes are fetched through a signed asset URL. */
+export interface ChatAttachment {
+  type: 'image' | 'file' | string
+  id: string
+  name: string
+  mimeType: string
+  sizeBytes?: number
+}
+
 export interface ThreadMessage {
   id: number | string
   role: 'user' | 'assistant' | string
@@ -43,6 +52,8 @@ export interface ThreadMessage {
   createdBy?: 'user' | 'agent' | 'system' | string
   /** The thread that sent it, for agent-to-agent messages. */
   senderThreadId?: string
+  /** Images and files on the message (an agent's screenshot, an HTML render). */
+  attachments?: ChatAttachment[]
 }
 
 export interface ThreadBounded {

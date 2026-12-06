@@ -14,6 +14,10 @@ export interface FakeGlasses {
   /** Text container ids to names, from the last page layout. */
   names: Record<number, string>
   storage: Record<string, string>
+  /** Image containers in the last page layout. */
+  imageContainers: { containerID?: number; width?: number; height?: number; xPosition?: number; yPosition?: number }[]
+  /** Every picture pushed to the glasses: container, PNG size, and the PNG's own width and height. */
+  images: { containerID?: number; bytes: number; width: number; height: number }[]
 }
 
 declare global {
@@ -27,10 +31,11 @@ declare global {
 /** Runs in the browser before any page script. Must be self-contained (it is serialized). */
 export function installFakeBridge() {
   type TextObject = { containerID?: number; containerName?: string; content?: string }
-  const g: FakeGlasses = { calls: [], text: {}, names: {}, storage: {} }
+  const g: FakeGlasses = { calls: [], text: {}, names: {}, storage: {}, imageContainers: [], images: [] }
   window.__glasses = g
   const keyOf = (id: number | undefined, name?: string) => name ?? g.names[id ?? -1] ?? String(id)
-  const layout = (data: { textObject?: TextObject[] }) => {
+  const layout = (data: { textObject?: TextObject[]; imageObject?: FakeGlasses['imageContainers'] }) => {
+    g.imageContainers = data?.imageObject ?? []
     g.text = {}
     g.names = {}
     for (const t of data?.textObject ?? []) {
@@ -52,7 +57,13 @@ export function installFakeBridge() {
           g.text[keyOf(t.containerID, t.containerName)] = t.content ?? ''
           return true
         }
-        case 'updateImageRawData': return 0
+        case 'updateImageRawData': {
+          // The SDK sends the PNG as a list of byte values; read its size from the IHDR chunk.
+          const bytes = (data.imageData ?? []) as number[]
+          const u32 = (at: number) => ((bytes[at] << 24) | (bytes[at + 1] << 16) | (bytes[at + 2] << 8) | bytes[at + 3]) >>> 0
+          g.images.push({ containerID: data.containerID as number | undefined, bytes: bytes.length, width: u32(16), height: u32(20) })
+          return 0
+        }
         case 'audioControl': return true
         case 'shutDownPageContainer': return true
         default: return null
