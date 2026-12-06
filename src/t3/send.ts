@@ -1,6 +1,6 @@
 import { assertAudible } from '../audio/wav'
 import type { Net } from '../net'
-import { canOperate, ReadOnlyError, uploadFile, type Attachment } from './launch'
+import { canOperate, ensureValid, ReadOnlyError, uploadFile, type Attachment, type StillValid } from './launch'
 import { rpc } from './rpc'
 import type { Session } from './session'
 import type { ThreadStatus } from './types'
@@ -34,14 +34,15 @@ function dispatchMessage(net: Net, session: Session, thread: Target, text: strin
  * (the prompt tells it how); nothing else on the phone or in the cloud touches the audio.
  * With a photo (Snap & Ask), the picture goes first and the voice second, in the same message.
  */
-export async function sendVoiceMessage(net: Net, session: Session, thread: Target, wav: Uint8Array, prompt: string, photo?: Attachment, now = new Date()) {
+export async function sendVoiceMessage(net: Net, session: Session, thread: Target, wav: Uint8Array, prompt: string, photo?: Attachment, now = new Date(), stillValid?: StillValid) {
   if (!canOperate(session)) throw new ReadOnlyError()
   assertAudible(wav)
   const name = `voice-${now.toISOString().replace(/[:.]/g, '-')}.wav`
   const attachments = await Promise.all([
-    ...(photo ? [uploadFile(net, session, photo)] : []),
-    uploadFile(net, session, { name, mimeType: 'audio/wav', bytes: wav }),
+    ...(photo ? [uploadFile(net, session, photo, stillValid)] : []),
+    uploadFile(net, session, { name, mimeType: 'audio/wav', bytes: wav }, stillValid),
   ])
+  ensureValid(stillValid)
   await dispatchMessage(net, session, thread, prompt, attachments)
 }
 

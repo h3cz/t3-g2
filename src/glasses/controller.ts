@@ -13,7 +13,7 @@ import { isThreadPage, pagePrompt, PAGES, threadPageId, voiceText, type NewThrea
 import { isMissing, RESET_TEXT, type Insights } from '../t3/insights'
 import { families, limitWarnings, visibleLimits, type LimitAccount } from '../t3/limits'
 import { PHOTO_TEXT, VOICE_ANSWER } from '../t3/send'
-import { modelOffered, projectOn, SCRATCH, type Attachment } from '../t3/launch'
+import { DestinationChangedError, modelOffered, projectOn, SCRATCH, type Attachment, type StillValid } from '../t3/launch'
 import { CameraUnavailableError, takePhoto } from '../camera/photo'
 import type { Machine, OpenThread } from '../t3/machine'
 import type { ServerConfig } from '../t3/serverConfig'
@@ -1776,12 +1776,19 @@ export class GlassesController {
       this.photo = null
       return this.showNotice('Photo and question discarded: its machine was removed or paired again.', 4000)
     }
+    // Uploading is several round trips; the pairing is checked again right before each POST, so an unpair
+    // or re-pair during preparation cannot let the old session send the photo.
+    const stillValid = snap ? () => this.pairingHolds(snap.dest) : undefined
     try {
-      if (target.kind === 'new') await this.sendNewThread(target, wav, photo)
+      if (target.kind === 'new') await this.sendNewThread(target, wav, photo, stillValid)
       else if (target.kind === 'page') await this.sendToPage(target.page, wav)
-      else await this.sendReply(target, wav, ms, photo)
+      else await this.sendReply(target, wav, ms, photo, stillValid)
     } catch (error) {
       this.sending = false
+      if (error instanceof DestinationChangedError) {
+        this.photo = null
+        return this.showNotice(error.message, 4000)
+      }
       await this.showNotice(error, 8000)
     }
   }
@@ -1806,7 +1813,7 @@ export class GlassesController {
     return { kind: 'reply', machineId: thread.machineId, thread }
   }
 
-  private async sendReply(target: Extract<VoiceTarget, { kind: 'reply' }>, wav: Uint8Array, ms: number, photo?: Attachment) {
+  private async sendReply(target: Extract<VoiceTarget, { kind: 'reply' }>, wav: Uint8Array, ms: number, photo?: Attachment, stillValid?: StillValid) {
     const machine = this.fleet.machine(target.machineId)
     if (!machine) {
       this.sending = false
@@ -1816,7 +1823,7 @@ export class GlassesController {
     // list), so send anyway; if the server has really lost it, it rejects the send and that error shows.
     const thread = machine.thread(target.thread.id) ?? target.thread
     const prompt = voiceText(this.fleet.state.settings)
-    await machine.sendVoice(thread, wav, photo ? `${prompt}\n\n${PHOTO_TEXT}` : prompt, ...(photo ? [photo] : []))
+    await machine.sendVoice(thread, wav, photo ? `${prompt}\n\n${PHOTO_TEXT}` : prompt, photo, stillValid)
     this.sending = false
     const here = this.screen === 'thread' && this.current !== null && keyOf(this.current) === keyOf(thread)
     if (here) {
@@ -1841,7 +1848,7 @@ export class GlassesController {
     await this.showNotice('● sent, the page will update', 3000)
   }
 
-  private async sendNewThread(target: Extract<VoiceTarget, { kind: 'new' }>, wav: Uint8Array, photo?: Attachment) {
+  private async sendNewThread(target: Extract<VoiceTarget, { kind: 'new' }>, wav: Uint8Array, photo?: Attachment, stillValid?: StillValid) {
     const machine = target.machineId ? this.fleet.machine(target.machineId) : undefined
     if (!machine) throw new Error('No T3 machine paired.')
     // Only what was captured when the recording stopped: the phone may have changed project or machine since.
@@ -1853,7 +1860,7 @@ export class GlassesController {
     const threadId = await machine.launch({
       settings, title, text: forPage ? `${pagePrompt(updates)}\n\n${spoken}` : spoken,
       attachment: { name: `voice-${Date.now()}.wav`, mimeType: 'audio/wav', bytes: wav },
-      ...(photo ? { photo } : {}),
+      ...(photo ? { photo, stillValid } : {}),
     })
     // `sending` stays set until the screen is settled, so the phone cannot open a thread in between. Even so,
     // only take over the screen if the compose screen this was recorded on is still the one showing.

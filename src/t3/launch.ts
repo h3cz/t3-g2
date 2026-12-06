@@ -17,6 +17,24 @@ export class ReadOnlyError extends Error {
   }
 }
 
+/**
+ * Thrown when a send's destination (machine and pairing) changed while it was being prepared: the upload or
+ * the message POST was not made with the old session.
+ */
+export class DestinationChangedError extends Error {
+  constructor() {
+    super('Photo and question discarded: its machine was removed or paired again.')
+    this.name = 'DestinationChangedError'
+  }
+}
+
+/** Says whether the destination a send was prepared for still holds. Checked right before each POST. */
+export type StillValid = () => boolean
+
+export const ensureValid = (stillValid?: StillValid) => {
+  if (stillValid && !stillValid()) throw new DestinationChangedError()
+}
+
 export const canOperate = (session: Session) => session.scope.split(/\s+/).includes('orchestration:operate')
 
 export interface Attachment {
@@ -32,12 +50,14 @@ export const MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
 const isImage = (file: Attachment) => (IMAGE_TYPES as readonly string[]).includes(file.mimeType)
 
-export async function uploadFile(net: Net, session: Session, file: Attachment) {
+export async function uploadFile(net: Net, session: Session, file: Attachment, stillValid?: StillValid) {
   const type = isImage(file) ? 'image' : 'file'
   if (type === 'image' && file.bytes.byteLength > MAX_IMAGE_BYTES) throw new Error('The photo is too large to send.')
   const upload = await rpc<{ attachmentId: string; relativeUrl: string }>(net, session, 'attachments.createUploadUrl', {
     type, name: file.name, mimeType: file.mimeType, sizeBytes: file.bytes.byteLength,
   })
+  // Preparing the upload took a round trip: the phone may have unpaired or re-paired the machine meanwhile.
+  ensureValid(stillValid)
   await uploadAttachment(net, session, upload.relativeUrl, file.bytes)
   return { type, id: upload.attachmentId, name: file.name, mimeType: file.mimeType, sizeBytes: file.bytes.byteLength }
 }
@@ -78,6 +98,8 @@ export interface LaunchInput {
   attachment?: Attachment
   /** A photo sent with the voice message (Snap & Ask). Goes before the voice in the message. */
   photo?: Attachment
+  /** Checked right before each upload POST and before the launch POST; false discards the send. */
+  stillValid?: StillValid
 }
 
 /** Starts a new thread using the saved defaults. Returns the new thread's id. */
@@ -87,9 +109,10 @@ export async function launchThread(net: Net, session: Session, input: LaunchInpu
   const modelSelection = pickModel(input.settings, input.config)
   const [projectId, photo, attachment] = await Promise.all([
     resolveProject(net, session, input.settings.projectId),
-    input.photo ? uploadFile(net, session, input.photo) : Promise.resolve(null),
-    input.attachment ? uploadFile(net, session, input.attachment) : Promise.resolve(null),
+    input.photo ? uploadFile(net, session, input.photo, input.stillValid) : Promise.resolve(null),
+    input.attachment ? uploadFile(net, session, input.attachment, input.stillValid) : Promise.resolve(null),
   ])
+  ensureValid(input.stillValid)
   const result = await rpc<{ threadId: string }>(net, session, 'orchestration.launchThread', {
     commandId: uuid(),
     creationSource: 'mobile',

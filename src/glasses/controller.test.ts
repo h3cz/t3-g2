@@ -9,6 +9,7 @@ import type { PinnedThread, ThreadMessage } from '../t3/types'
 import { emptyLive, type ThreadLive } from '../t3/activity'
 import type { MediaSource } from './media'
 import { GlassesController, SNAP_CAPTURE_MS } from './controller'
+import { DestinationChangedError } from '../t3/launch'
 import { encodePng } from './raster'
 import { fetchMedia, MEDIA_ERRORS } from '../t3/assets'
 import { CameraUnavailableError } from '../camera/photo'
@@ -1117,6 +1118,25 @@ describe('Snap & Ask: a phone photo plus a spoken question', () => {
     await vi.advanceTimersByTimeAsync(3000)
     expect(g.sendVoice).toHaveBeenCalledTimes(1)
     expect(g.sendVoice.mock.calls[0][3]).toBeUndefined()
+  })
+
+  it('a reply with a photo hands the send a check that fails once the machine is re-paired mid-upload', async () => {
+    const g = setup()
+    await g.start()
+    await g.openFromPhone('a')
+    await snap(g)
+    await g.input.audio()
+    g.sendVoice.mockImplementationOnce(async (...args: unknown[]) => {
+      const stillValid = args[4] as (() => boolean) | undefined
+      expect(stillValid?.()).toBe(true)
+      ;(g.machines.m1 as { session: unknown }).session = { origin: 'https://m1.example', accessToken: 'token-m1-again', expiresAt: Number.MAX_SAFE_INTEGER, scope: '' }
+      expect(stillValid?.()).toBe(false)
+      throw new DestinationChangedError()
+    })
+    await g.input.tap()
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(g.sendVoice).toHaveBeenCalledTimes(1)
+    expect(g.peek.notice).toBe('Photo and question discarded: its machine was removed or paired again.')
   })
 
   it('unpairing the machine while its camera is open cancels the Snap & Ask', async () => {

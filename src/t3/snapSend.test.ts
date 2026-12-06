@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { pcm16ToWav } from '../audio/wav'
 import { DEFAULT_SETTINGS } from '../settings'
 import type { Net } from '../net'
-import { launchThread, MAX_IMAGE_BYTES } from './launch'
+import { DestinationChangedError, launchThread, MAX_IMAGE_BYTES } from './launch'
 import { sendVoiceMessage } from './send'
 
 /** The server's RPC and the upload POST, recorded: the payloads are what T3 receives. */
@@ -69,6 +69,44 @@ describe('Snap & Ask on the wire', () => {
   it('an image over T3\'s limit is refused before anything is uploaded', async () => {
     const huge = { ...photo, bytes: new Uint8Array(MAX_IMAGE_BYTES + 1) }
     await expect(sendVoiceMessage(net, session, { id: 't1', status: 'idle' }, speech(), 'prompt', huge)).rejects.toThrow('too large')
+    expect(calls('orchestration.dispatchCommand')).toHaveLength(0)
+  })
+
+  /** The pairing is still valid until the first upload URL has been created, then the phone unpairs. */
+  const unpairDuringPreparation = () => {
+    let valid = true
+    const base = rpcCall.getMockImplementation()!
+    rpcCall.mockImplementation(async (...args: unknown[]) => {
+      const result = await base(...args)
+      if (args[2] === 'attachments.createUploadUrl') valid = false
+      return result
+    })
+    return () => valid
+  }
+
+  it('a reply is not uploaded or sent with the old session if the machine is unpaired while the upload is prepared', async () => {
+    const stillValid = unpairDuringPreparation()
+    await expect(sendVoiceMessage(net, session, { id: 't1', status: 'idle' }, speech(), 'prompt', photo, undefined, stillValid))
+      .rejects.toBeInstanceOf(DestinationChangedError)
+    expect(uploads).not.toHaveBeenCalled()
+    expect(calls('orchestration.dispatchCommand')).toHaveLength(0)
+  })
+
+  it('a new thread is not uploaded or launched with the old session if the machine is unpaired while the upload is prepared', async () => {
+    const stillValid = unpairDuringPreparation()
+    await expect(launchThread(net, session, {
+      settings: { ...DEFAULT_SETTINGS, instanceId: 'claude', model: 'm' }, config: null, title: 'Glasses', text: 'hi',
+      attachment: { name: 'v.wav', mimeType: 'audio/wav', bytes: speech() }, photo, stillValid,
+    })).rejects.toBeInstanceOf(DestinationChangedError)
+    expect(uploads).not.toHaveBeenCalled()
+    expect(calls('orchestration.launchThread')).toHaveLength(0)
+  })
+
+  it('a re-pair after the uploads but before the send POST stops the send', async () => {
+    let valid = true
+    uploads.mockImplementation(async () => { valid = false })
+    await expect(sendVoiceMessage(net, session, { id: 't1', status: 'idle' }, speech(), 'prompt', photo, undefined, () => valid))
+      .rejects.toBeInstanceOf(DestinationChangedError)
     expect(calls('orchestration.dispatchCommand')).toHaveLength(0)
   })
 })
