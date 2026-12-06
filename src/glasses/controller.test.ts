@@ -9,6 +9,7 @@ import type { PinnedThread, ThreadMessage } from '../t3/types'
 import { emptyLive, type ThreadLive } from '../t3/activity'
 import type { MediaSource } from './media'
 import { GlassesController } from './controller'
+import { encodePng } from './raster'
 
 /**
  * The controller driven end to end through the SDK event handler it registers, as the glasses deliver
@@ -46,7 +47,7 @@ function setup(sendDelay = 3) {
   /** Messages a thread shows when opened, by thread id (a thread not listed loads nothing). */
   const chats: Record<string, ThreadMessage[]> = {}
   /** Downloads of pictures, through the machine (which only ever talks to its own server). */
-  const media = vi.fn(async (_machineId: string, _threadId: string, _source: MediaSource) => ({ bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47]), mimeType: 'image/png' }))
+  const media = vi.fn(async (_machineId: string, _threadId: string, _source: MediaSource) => ({ bytes: encodePng({ w: 4, h: 4, data: new Uint8Array(16) }), mimeType: 'image/png' }))
   /** Pictures pushed to the glasses, by container. */
   const pushed = vi.fn(async (_update: { containerID?: number; imageData?: unknown }) => 0)
   /** Every page layout the glasses were given. */

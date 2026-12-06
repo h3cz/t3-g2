@@ -1,12 +1,28 @@
 import { describe, expect, it, vi } from 'vitest'
 import { encodePng, type Gray } from './raster'
 import type { Media } from './media'
-import { headerSize, MediaLoader, OPEN_ON_PHONE, present, sniffMime } from './mediaView'
+import { headerSize, MAX_HTML_BYTES, MediaLoader, OPEN_ON_PHONE, present, sniffMime } from './mediaView'
 
 const BOX = { w: 576, h: 257 }
 const decode = vi.fn(async (_bytes: Uint8Array, _mime: string, box: { w: number; h: number }): Promise<Gray> =>
   ({ w: box.w, h: 100, data: new Uint8Array(box.w * 100).fill(128) }))
 const image = (key: string): Media => ({ key, kind: 'image', name: key, source: { type: 'attachment', id: key, mimeType: 'image/png', name: key } })
+
+/** Builds a byte array from numbers and ASCII strings. */
+const bytesOf = (...parts: Array<number | string | number[]>) => Uint8Array.from(parts.flatMap(p => typeof p === 'string' ? [...p].map(c => c.charCodeAt(0)) : typeof p === 'number' ? [p] : p))
+const le16 = (n: number) => [n & 0xff, (n >> 8) & 0xff]
+const le24 = (n: number) => [n & 0xff, (n >> 8) & 0xff, (n >> 16) & 0xff]
+const le32 = (n: number) => [n & 0xff, (n >> 8) & 0xff, (n >> 16) & 0xff, (n >>> 24) & 0xff]
+const be16 = (n: number) => [(n >> 8) & 0xff, n & 0xff]
+const be32 = (n: number) => [(n >>> 24) & 0xff, (n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff]
+const fixtures = {
+  jpeg: (w: number, h: number) => bytesOf(0xff, 0xd8, 0xff, 0xe0, be16(16), 'JFIF', 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0xff, 0xc0, be16(17), 8, be16(h), be16(w), 3, Array(12).fill(0)),
+  webpLossy: (w: number, h: number) => bytesOf('RIFF', le32(30), 'WEBP', 'VP8 ', le32(10), 0, 0, 0, 0x9d, 0x01, 0x2a, le16(w), le16(h)),
+  webpLossless: (w: number, h: number) => bytesOf('RIFF', le32(30), 'WEBP', 'VP8L', le32(5), 0x2f, le32((w - 1) | ((h - 1) << 14))),
+  webpExtended: (w: number, h: number) => bytesOf('RIFF', le32(30), 'WEBP', 'VP8X', le32(10), 0, 0, 0, 0, le24(w - 1), le24(h - 1)),
+  bmp: (w: number, h: number) => bytesOf('BM', Array(12).fill(0), le32(40), le32(w), le32(-h), Array(8).fill(0)),
+  avif: (w: number, h: number) => bytesOf(be32(20), 'ftyp', 'avif', 0, 0, 0, 0, 'mif1', be32(20), 'ispe', 0, 0, 0, 0, be32(w), be32(h)),
+}
 const png = () => ({ bytes: encodePng({ w: 4, h: 4, data: new Uint8Array(16) }), mimeType: 'image/png' })
 
 describe('reading what was downloaded', () => {
@@ -20,6 +36,32 @@ describe('reading what was downloaded', () => {
     expect(headerSize(encodePng({ w: 7, h: 3, data: new Uint8Array(21) }))).toEqual({ w: 7, h: 3 })
     expect(headerSize(Uint8Array.from([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x10, 0x00, 0x20, 0x00, 0, 0]))).toEqual({ w: 16, h: 32 })
   })
+  it('reads the size from every supported format\'s header', () => {
+    expect(headerSize(fixtures.jpeg(640, 480))).toEqual({ w: 640, h: 480 })
+    expect(headerSize(fixtures.webpLossy(300, 200))).toEqual({ w: 300, h: 200 })
+    expect(headerSize(fixtures.webpLossless(300, 200))).toEqual({ w: 300, h: 200 })
+    expect(headerSize(fixtures.webpExtended(9000, 7000))).toEqual({ w: 9000, h: 7000 })
+    expect(headerSize(fixtures.bmp(64, 32))).toEqual({ w: 64, h: 32 })
+    expect(headerSize(fixtures.avif(1024, 768))).toEqual({ w: 1024, h: 768 })
+    expect(sniffMime(fixtures.avif(1, 1), '')).toBe('image/avif')
+  })
+
+  it('refuses before decoding: a huge picture in any format, an unreadable header, an unknown format', async () => {
+    const decodeSpy = vi.fn(decode)
+    for (const bytes of [fixtures.webpExtended(10_000, 10_000), fixtures.avif(20_000, 20_000), fixtures.bmp(50_000, 1_000), fixtures.jpeg(65_000, 65_000)]) {
+      expect(await present({ bytes, mimeType: '' }, BOX, decodeSpy)).toEqual({ kind: 'error', message: 'Picture too large to show on the glasses.' })
+    }
+    // Says it is an AVIF but has no size box; says it is a TIFF.
+    expect(await present({ bytes: new Uint8Array(64), mimeType: 'image/avif' }, BOX, decodeSpy)).toEqual({ kind: 'error', message: 'The picture could not be read.' })
+    expect(await present({ bytes: new Uint8Array(64), mimeType: 'image/tiff' }, BOX, decodeSpy)).toMatchObject({ kind: 'error' })
+    expect(decodeSpy).not.toHaveBeenCalled()
+  })
+
+  it('does not read an HTML page past its text budget', async () => {
+    const big = new TextEncoder().encode(`<html><p>${'x'.repeat(MAX_HTML_BYTES)}</p></html>`)
+    expect(await present({ bytes: big, mimeType: 'text/html' }, BOX, decode)).toMatchObject({ kind: 'error', message: expect.stringContaining('too long') })
+  })
+
   it('a picture becomes dithered tiles; HTML becomes an outline, or the open-on-phone note', async () => {
     const shown = await present(png(), BOX, decode)
     expect(shown.kind).toBe('image')
