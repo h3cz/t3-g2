@@ -30,12 +30,23 @@ import { freshWarnings, overBudget, snapshotOf, summarize, threadAlerts, type Al
 import { accountKey, approvalDecisions, askKey, dashboardLines, money, pageDots, pageWindow, taskKey, taskLines, todaySpend, usageAccounts, usageLines, type PageLine, type PageMachine } from './pages'
 import { extractSvg, hashText, renderSvgPng, type RenderedImage } from './svgImage'
 import { MEDIA_MARK, type Media } from './media'
-import { decodeToGray, MediaLoader, type Shown } from './mediaView'
-import { MAX_TILES } from './raster'
+import { decodePixels, MediaLoader, rerender, sniffMime, type Shown } from './mediaView'
+import { isMediaMenuItem, mediaMenu, mediaMenuAction } from './mediaMenu'
+import { crc32, MAX_TILES, toTiles, type RenderChoice, type RenderInfo } from './raster'
+import { changedTiles, focusOf, sendOrder, type Lead, type Point } from './tileSync'
+import {
+  drawRect, fitScale, markView, nextMode, panBy, regionWindow, roomAround, sameView, segmentRegions, viewport, zoomBy, zoomSteps, type ZoomState,
+} from './zoom'
 import { contentChanged, initialScroll, jumpToBottom, scrollNewer, scrollOlder, visible, type ScrollState } from './scroll'
+import {
+  answerOf, ASK_SLOW_MS, ASK_TIMEOUT_MS, askPrompt, imageReference, namedByPath, parseAnswer, pickCouncil, regionRect, textBase64,
+  type AskMode, type AskModel, type AskRegion,
+} from './ask'
+import { codexModel, generatedOf, generatePrompt, GENERATE_SLOW_MS, GENERATE_TIMEOUT_MS, pickGenerateMachine } from './generate'
+import { stripImages } from './media'
 
 type Sdk = typeof import('@evenrealities/even_hub_sdk')
-type Screen = 'status' | 'list' | 'thread' | 'compose' | 'answer' | 'media'
+type Screen = 'status' | 'list' | 'thread' | 'compose' | 'answer' | 'media' | 'generate'
 
 const SEEN_KEY = 't3g2.seen'
 const NOTICE_MS = 4_500
@@ -102,6 +113,13 @@ const imageName = (i: number) => (i ? `${IMAGE_NAME}${i + 1}` : IMAGE_NAME)
 interface ImageSlot { key: string; x: number; y: number; w: number; h: number; png: Uint8Array }
 /** Where full-screen pictures go: everything under the header row. */
 const MEDIA_BOX = { w: FULL_W, h: SCREEN_H - rowY(1) }
+/**
+ * Opening the glasses menu on a picture is "tap, then hold", and the tap arrives first. A tap's zoom or
+ * mode change followed this soon by the hold is undone, so opening the menu leaves the view as it was.
+ */
+const TAP_HOLD_MS = 2500
+/** The widest the picture header's hint may be, so its title or a notice keeps the rest of the row. */
+const MEDIA_HINT_MAX = 288
 type Slot = keyof typeof C
 
 /** Text brightness, 0 (dimmest) to 4. */
@@ -135,6 +153,90 @@ type VoiceTarget =
    * `session` identifies the compose screen it was recorded on.
    */
   | { kind: 'new'; machineId: string | undefined; forPage: boolean; updates: PageUpdates; settings: NewThreadSettings; project: string; session: number }
+  /** A question about the picture on screen (Ask about it, Ask council): goes to new threads on its machine. */
+  | { kind: 'ask'; machineId: string; ask: AskSession }
+  /** A brief for Generate picture: goes to a new thread on the machine picked when it started. */
+  | { kind: 'generate'; machineId: string; gen: GenerateSession }
+
+/** Menu ids of the answer view (and Show answer on the picture). Zoom to: MENU_ASK_ZOOM + the region's index. */
+const MENU_ASK_SHOW = 77
+const MENU_ASK_REDRAW = 78
+const MENU_ASK_BACK = 79
+const MENU_ASK_ZOOM = 80
+/** Zoom to items in the answer view: its menu holds these plus Show redraw and Back to picture. */
+const ASK_ZOOM_MAX = 8
+/** How long a reply from a thread whose status is unknown must stay unchanged to count as the answer. */
+const ASK_SETTLE_MS = 3_000
+
+/** One agent's answer to an ask: none yet, or its text with the regions and redraw it gave. */
+interface AskAnswer {
+  /** What the glasses call it (A · Claude); empty for a single ask. */
+  label: string
+  threadId: string
+  live: ThreadLive | null
+  blocked: boolean
+  /**
+   * A reply that looks final from a thread not in the feed yet (so whether it is still busy is unknown):
+   * taken only once nothing has changed for ASK_SETTLE_MS, so a message before a tool call is not taken.
+   */
+  candidate: { text: string; timer: ReturnType<typeof setTimeout> } | null
+  result: { text: string; regions: AskRegion[]; svg: string | null } | null
+}
+
+/**
+ * Asking an agent about the picture on screen. Recording (the question, hands-free), sending (launching
+ * the threads), waiting (for their replies, ASK_TIMEOUT_MS at most), then done or failed. While it is
+ * not `hidden`, the media screen shows it instead of the picture; double tap cancels or goes back.
+ */
+interface AskSession {
+  run: number
+  mode: AskMode
+  phase: 'recording' | 'sending' | 'waiting' | 'done' | 'failed'
+  hidden: boolean
+  machineId: string
+  pairing: string
+  threadId: string
+  /** The picture asked about: its key in the viewer, name and source. */
+  media: Media
+  /** The models a council asks; empty for one agent (the saved model). */
+  models: AskModel[]
+  answers: AskAnswer[]
+  message: string
+  startedAt: number
+  top: number
+  handles: OpenThread[]
+  timer: ReturnType<typeof setTimeout> | undefined
+}
+
+/** Generate picture, from the list menu or the picture menu; and Stop waiting / Back on its screen. */
+const MENU_GENERATE = 17
+const MENU_GEN_STOP = 18
+
+/**
+ * Generating a picture from a spoken brief (see generate.ts). Recording (the brief, hands-free), sending
+ * (launching the thread), waiting (for a reply that links the picture, GENERATE_TIMEOUT_MS at most), then
+ * the picture opens in the viewer, or it failed. The generate screen shows it; double tap cancels.
+ */
+interface GenerateSession {
+  run: number
+  phase: 'recording' | 'sending' | 'waiting' | 'failed'
+  /** Where it was started from, and where cancelling goes back to. */
+  from: 'list' | 'media'
+  machineId: string
+  pairing: string
+  label: string
+  /** The project the thread starts in: its ./generated/ folder is where the picture is saved. */
+  projectId: string
+  glassesMode: boolean
+  model: string
+  threadId: string
+  live: ThreadLive | null
+  blocked: boolean
+  message: string
+  startedAt: number
+  handle: OpenThread | null
+  timer: ReturnType<typeof setTimeout> | undefined
+}
 
 /** Chat reads bottom-up: a short conversation sits just above the live line, not under the title. */
 const bottomAnchor = (lines: string[], rows: number) =>
@@ -192,9 +294,23 @@ export class GlassesController {
   private rendering: Promise<void> = Promise.resolve()
   /** A hands-free recording: started from the menu, so it keeps going after the touchpad is released. */
   private latched = false
-  private latest: { layout: string; boxes: Box[]; menu?: Array<[number, string]>; images?: ImageSlot[]; onImages?: (ok: boolean) => void } | null = null
+  private latest: { layout: string; boxes: Box[]; menu?: Array<[number, string]>; images?: ImageSlot[]; onImages?: (ok: boolean) => void; pictures: string; swap: boolean; focus?: Point } | null = null
+  /**
+   * Set once the glasses refuse a picture sent into a container that already showed one (see `swap` in
+   * draw). Untested on hardware, so the first refusal turns swapping off for the rest of the session and
+   * every new picture rebuilds the page instead.
+   */
+  private swapRefused = false
+  /** A picture view changed while something else had the screen (the Even menu); drawn when the glasses are back. */
+  private mediaRedraw = false
+  /** Which way the last swipe moved a zoomed picture, so the tiles on that side go out first. */
+  private panLead: Lead | null = null
   /** The layout of the newest draw asked for: picture tiles still going out for an older one are dropped. */
   private wanted = ''
+  /** The picture keys of the newest draw asked for (see `swap` in draw). */
+  private wantedPictures = ''
+  /** The key of the picture each image container last took, by position: a swapped tile that is the same is not sent again. */
+  private tileKeys: string[] = []
   private cursorKey = 'new'
   /** The top-level page the list screen shows. */
   private page: Page | null = null
@@ -278,6 +394,7 @@ export class GlassesController {
     this.checkMediaPairings(state)
     if (state.phase === 'unpaired') {
       this.closeThreadStream()
+      this.stopGenerate()
       this.screen = 'status'
       return this.showMessage('T3 Code', 'Not connected.\n\nOpen this app on your phone\nand pair it with your T3 Code machine.\n\nTap to try the demo.')
     }
@@ -292,6 +409,9 @@ export class GlassesController {
       return this.scheduleRender()
     }
     // Answering, composing or looking at a picture is not interrupted by the feed changing underneath it.
+    if (this.screen === 'media' && this.ask?.phase === 'waiting') this.checkAsk(this.ask)
+    if (this.gen) this.checkGenerateFleet(this.gen)
+    if (this.screen === 'generate') return this.scheduleRender()
     if (this.screen === 'compose' || this.screen === 'media') return
     if (this.screen === 'answer') return this.scheduleRender()
     const unreachable = state.machines.length > 0 && state.machines.every(m => m.link !== 'live' && m.error)
@@ -336,8 +456,18 @@ export class GlassesController {
    * Draws a screen. The first draw of a layout rebuilds the page; later draws with the same layout only
    * push the containers whose text or brightness changed, which is flicker-free and cheap over BLE.
    */
-  private draw(nextLayout: string, nextBoxes: Box[], menu?: Array<[number, string]>, image?: ImageSlot | ImageSlot[], onImages?: (ok: boolean) => void): Promise<void> {
+  /**
+   * `swap`: the pictures may change without the page being rebuilt. The page is then only rebuilt when the
+   * containers' places change (so they must be in `nextLayout`), and a new picture in the same container is
+   * sent on its own, skipping tiles whose key is unchanged: panning a zoomed picture costs its changed
+   * tiles, not a rebuild and all four. Changed tiles go out nearest `focus` first (the picture's centre by
+   * default), and once a newer draw is asked for, the rest of an older one's tiles are dropped. If the
+   * glasses refuse a swapped tile, the page is rebuilt instead, and swapping stays off for the session.
+   */
+  private draw(nextLayout: string, nextBoxes: Box[], menu?: Array<[number, string]>, image?: ImageSlot | ImageSlot[], onImages?: (ok: boolean) => void, options: { swap?: boolean; focus?: Point } = {}): Promise<void> {
     const images = (Array.isArray(image) ? image : image ? [image] : []).slice(0, MAX_TILES)
+    const swap = !!options.swap && !this.swapRefused
+    const { focus } = options
     // Only the newest frame matters: a frame queued behind a slow BLE update is dropped rather than
     // painted late over a newer screen.
     // The firmware takes at most 10 menu items of 32 bytes each, and rejects the whole page otherwise.
@@ -346,7 +476,8 @@ export class GlassesController {
       menu = menu.filter(([id]) => (ids.has(id) ? false : (ids.add(id), true))).slice(0, 10).map(([id, name]) => [id, menuLabel(name)])
     }
     // The menu and picture are only applied when the page is rebuilt, so a change to either is a new layout.
-    const signature = `${nextLayout}|${menu ? menu.map(([id, name]) => `${id}=${name}`).join(',') : ''}|${images.map(i => i.key).join(',')}`
+    const pictures = images.map(i => i.key).join(',')
+    const signature = `${nextLayout}|${menu ? menu.map(([id, name]) => `${id}=${name}`).join(',') : ''}|${swap ? `swap:${images.map(i => `${i.x},${i.y},${i.w}x${i.h}`).join(',')}` : pictures}`
     // Past the container limit the firmware rejects the whole page and keeps showing the old one, so
     // shed the least important layers instead.
     const boxes = [...nextBoxes]
@@ -356,14 +487,19 @@ export class GlassesController {
       if (at >= 0) boxes.splice(at, 1)
     }
     if (boxes.length > MAX_TEXT_BOXES) console.error('[t3-g2] too many containers on', nextLayout, boxes.length)
-    this.latest = { layout: signature, boxes, menu, images, onImages }
+    this.latest = { layout: signature, boxes, menu, images, onImages, pictures, swap, focus }
     this.wanted = signature
+    this.wantedPictures = pictures
     this.rendering = this.rendering.catch(() => {}).then(async () => {
       const frame = this.latest
       if (!frame) return
       this.latest = null
-      const { layout, boxes, menu, images, onImages } = frame
-      if (layout === this.layout && this.created) {
+      const { layout, boxes, menu, images, onImages, pictures, swap, focus } = frame
+      // A newer frame is wanted: tiles for this one stop going out.
+      const stale = () => this.wanted !== layout || this.wantedPictures !== pictures
+      const tiles = images ?? []
+      // A swap frame asked for before swapping was refused rebuilds like any other new picture.
+      if (layout === this.layout && this.created && !(swap && this.swapRefused)) {
         for (const box of boxes) {
           const text = box.text || ' '
           if (this.sent.get(box.slot) === text && this.bright.get(box.slot) === box.brightness) continue
@@ -374,11 +510,25 @@ export class GlassesController {
             containerID: id, containerName: name, content: text, textColor: box.brightness,
           })).catch(() => false)
         }
-        return
+        // Without `swap` the picture keys are part of the layout: the same layout is the same pictures.
+        const changed = swap ? changedTiles(this.tileKeys, tiles.map(t => t.key)) : []
+        if (!changed.length) return
+        let ok = true
+        for (const i of sendOrder(tiles, changed, focus)) {
+          if (stale()) return
+          if (!(await this.sendTile(i, tiles[i]))) { ok = false; break }
+        }
+        if (ok) { if (!stale()) onImages?.(true); return }
+        // The glasses refused a picture sent into a container that already showed one. Whether they take
+        // that at all is unknown, so stop trying for this session and rebuild the page for this one.
+        console.warn('[t3-g2] the glasses refused a swapped picture; rebuilding pages for new pictures from now on')
+        this.swapRefused = true
+        if (stale()) { this.layout = ''; return }
       }
       this.layout = layout
       this.sent.clear()
       this.bright.clear()
+      this.tileKeys = []
       // Input goes to an empty full-screen layer underneath everything. The firmware animates a
       // scroll "bounce" on whichever container captures swipes; with nothing in it, nothing moves.
       const input = new this.sdk.TextContainerProperty({
@@ -424,15 +574,23 @@ export class GlassesController {
       // One at a time: the glasses take a picture over BLE in about a second and do not queue them.
       // Each tile is a separate call; once a newer screen is wanted, the rest of these are not sent.
       let ok = true
-      for (const [i, image] of (images ?? []).entries()) {
-        if (this.wanted !== layout) return
-        const result = await this.bridge.updateImageRawData(new this.sdk.ImageRawDataUpdate({ containerID: IMAGE_ID + i, containerName: imageName(i), imageData: image.png })).catch(() => undefined)
-        if (!this.sdk.ImageRawDataUpdateResult.isSuccess(this.sdk.ImageRawDataUpdateResult.normalize(result))) { ok = false; break }
+      for (const i of sendOrder(tiles, tiles.map((_, i) => i), focus)) {
+        if (stale()) return
+        if (!(await this.sendTile(i, tiles[i]))) { ok = false; break }
       }
-      if (this.wanted !== layout) return
+      if (stale()) return
       onImages?.(ok)
     })
     return this.rendering
+  }
+
+  /** One picture into image container `i`; remembered as up only once the glasses took it. */
+  private async sendTile(i: number, image: ImageSlot): Promise<boolean> {
+    this.tileKeys[i] = ''
+    const result = await this.bridge.updateImageRawData(new this.sdk.ImageRawDataUpdate({ containerID: IMAGE_ID + i, containerName: imageName(i), imageData: image.png })).catch(() => undefined)
+    const ok = this.sdk.ImageRawDataUpdateResult.isSuccess(this.sdk.ImageRawDataUpdateResult.normalize(result))
+    if (ok) this.tileKeys[i] = image.key
+    return ok
   }
 
   /** Dim track and bright thumb, overlaid. */
@@ -461,6 +619,7 @@ export class GlassesController {
     if (this.screen === 'thread') return this.renderThread()
     if (this.screen === 'compose') return this.renderCompose()
     if (this.screen === 'media') return this.renderMedia()
+    if (this.screen === 'generate') return this.renderGenerate()
   }
 
   // --- list --------------------------------------------------------------------------------
@@ -514,7 +673,7 @@ export class GlassesController {
       { slot: 'body', x: 0, y: rowY(1), w: width, h: rowsH(LIST_ROWS), text: dim, brightness: 1 },
       { slot: 'selected', x: 0, y: rowY(1), w: width, h: rowsH(LIST_ROWS), text: bright, brightness: BRIGHT },
       ...(bar.thumb ? this.barBoxes(bar, rowY(1), rowsH(LIST_ROWS)) : []),
-    ], [...this.alertMenu(), ...this.pageMenu(), [MENU_JUMP_TOP, 'Jump to top'], [MENU_NEW_PAGE, 'New page by voice']])
+    ], [...this.alertMenu(), ...this.pageMenu(), [MENU_JUMP_TOP, 'Jump to top'], [MENU_NEW_PAGE, 'New page by voice'], [MENU_GENERATE, 'Generate picture']])
   }
 
   // --- pages -------------------------------------------------------------------------------
@@ -960,6 +1119,8 @@ export class GlassesController {
     const thread = this.fleet.machine(machineId)?.thread(threadId)
     if (!thread) return false
     this.answer = null
+    // Leaving the generate screen drops what it was doing, so the picture cannot take over the screen later.
+    this.stopGenerate()
     await this.open(thread)
     return true
   }
@@ -1102,6 +1263,7 @@ export class GlassesController {
     this.mediaPairings = now
     if (this.viewer && this.pairingOf(this.viewer.machineId) !== this.viewer.pairing) {
       this.loader.forget(`${this.viewer.pairing}|`)
+      this.stopAsk()
       this.viewer = null
       if (this.screen === 'media') {
         this.screen = this.current ? 'thread' : 'list'
@@ -1110,11 +1272,26 @@ export class GlassesController {
     }
   }
 
-  /** Bytes to grey pixels; the WebView's decoder, swapped out by tests that run without one. */
-  private decodeImage = decodeToGray
+  /** Bytes to RGBA pixels; the WebView's decoder, swapped out by tests that run without one. */
+  private decodeImage = decodePixels
 
-  /** The picture view: the thread's pictures, which one is showing, and what it shows once loaded. */
-  private viewer: { machineId: string; pairing: string; threadId: string; items: Media[]; index: number; top: number; shown: Shown | null } | null = null
+  /**
+   * The picture view: the thread's pictures, which one is showing, and what it shows once loaded. `choices`
+   * are the menu's render choices by picture key, kept while the view is open (swiping back keeps them).
+   */
+  private viewer: {
+    machineId: string; pairing: string; threadId: string; items: Media[]; index: number; top: number; shown: Shown | null; choices: Map<string, RenderChoice>
+    /** Zoomed in, or stepping through regions; null at Fit. Reset for every picture. */
+    zoom: ZoomState | null
+    /** The last tap's change and what it replaced, until another gesture: undone if it was the start of "tap, then hold". */
+    lastTap: { at: number; before: ZoomState | null } | null
+    /** The machine offers both a Claude and a Codex model, so the menu offers Ask council. */
+    council: boolean
+  } | null = null
+
+  /** An ask about a picture in this view (see AskSession); dropped with the view. */
+  private ask: AskSession | null = null
+  private askRun = 0
 
   /** Opens the thread's `index`th picture (default: the newest) full screen. */
   private openMedia(index?: number) {
@@ -1128,30 +1305,149 @@ export class GlassesController {
     const scope = `${pairing}|${this.current.id}|`
     const items = this.chatData().media.map(m => ({ ...m.media, key: scope + m.media.key }))
     if (!items.length) return
-    this.viewer = { machineId: this.current.machineId, pairing, threadId: this.current.id, items, index: Math.max(0, Math.min(items.length - 1, index ?? items.length - 1)), top: 0, shown: null }
+    this.stopAsk()
+    const viewer = { machineId: this.current.machineId, pairing, threadId: this.current.id, items, index: Math.max(0, Math.min(items.length - 1, index ?? items.length - 1)), top: 0, shown: null, choices: new Map(), zoom: null, lastTap: null, council: false }
+    this.viewer = viewer
     this.screen = 'media'
     this.clearNotice()
     this.loadMedia()
+    this.detectCouncil(viewer)
+  }
+
+  /** Ask council is only offered when the machine has both a Claude and a Codex model. */
+  private detectCouncil(viewer: NonNullable<GlassesController['viewer']>) {
+    const machine = this.fleet.machine(viewer.machineId)
+    void Promise.resolve(machine?.config()).then(config => {
+      viewer.council = !!pickCouncil(config ?? null)
+      if (viewer.council && this.viewer === viewer && this.screen === 'media') void this.renderMedia()
+    }).catch(() => {})
   }
 
   private loadMedia() {
     const viewer = this.viewer
     if (!viewer) return
     const media = viewer.items[viewer.index]
-    viewer.shown = this.loader.cached(media)
+    viewer.shown = this.chosen(viewer, media.key, this.loader.cached(media))
     viewer.top = 0
+    viewer.zoom = null
+    viewer.lastTap = null
     void this.renderMedia()
     if (viewer.shown) return
     this.loader.request(media, shown => {
       if (this.viewer !== viewer || viewer.items[viewer.index].key !== media.key) return
-      viewer.shown = shown
+      viewer.shown = this.chosen(viewer, media.key, shown)
       if (this.screen === 'media') void this.renderMedia()
     })
+  }
+
+  /** A loaded picture drawn the way the menu last chose for it (the loader keeps the automatic drawing). */
+  private chosen(viewer: NonNullable<GlassesController['viewer']>, key: string, shown: Shown | null): Shown | null {
+    const choice = viewer.choices.get(key)
+    return choice && shown?.kind === 'image' ? rerender(shown, MEDIA_BOX, choice) : shown
+  }
+
+  /** A picture-menu item: draws the picture on screen another way, from its kept pixels. */
+  private pickMediaMenu(id: number) {
+    const viewer = this.viewer
+    const shown = viewer?.shown
+    if (this.screen !== 'media' || !viewer || shown?.kind !== 'image') return
+    const action = mediaMenuAction(id, shown.info.choice)
+    if (!action) return
+    // The tap that opened the menu (when no hold was seen to undo it) did not mean to change the view.
+    if (viewer.lastTap) viewer.zoom = viewer.lastTap.before
+    viewer.lastTap = null
+    if (action.type === 'ask') return void this.startAsk(action.mode)
+    if (action.type === 'generate') return void this.startGenerate('media')
+    if (action.type === 'regions') {
+      viewer.zoom = viewer.zoom?.kind === 'regions' ? null : { kind: 'regions', regions: segmentRegions(shown.zoom, regionWindow(shown.zoom)), index: 0 }
+    } else {
+      viewer.choices.set(viewer.items[viewer.index].key, action.choice)
+      viewer.shown = rerender(shown, MEDIA_BOX, action.choice)
+    }
+    void this.renderMedia()
+  }
+
+  /**
+   * A tap on a picture. At Fit it zooms in one level (when the picture has one to offer); zoomed, it moves
+   * to the next of Zoom, Pan across and Pan down, which says what a swipe does. In regions it does nothing.
+   */
+  private tapMedia() {
+    const viewer = this.viewer
+    const shown = viewer?.shown
+    if (!viewer || shown?.kind !== 'image') return
+    const before = viewer.zoom
+    if (!before) {
+      const steps = zoomSteps(shown.zoom)
+      if (steps.length < 2) return
+      const fit = { step: 0, cx: shown.zoom.w / 2, cy: shown.zoom.h / 2 }
+      viewer.zoom = { kind: 'zoom', view: zoomBy(shown.zoom, steps, fit, 1), mode: 'zoom' }
+    } else if (before.kind === 'zoom') viewer.zoom = { ...before, mode: nextMode(before.mode) }
+    else return
+    viewer.lastTap = { at: Date.now(), before }
+    void this.renderMedia()
+  }
+
+  /** The hold of "tap, then hold" (the glasses menu): the tap just before it did not mean to change the view. */
+  private undoMediaTap(render = true) {
+    const viewer = this.viewer
+    const tap = viewer?.lastTap
+    if (!viewer || !tap) return
+    viewer.lastTap = null
+    if (Date.now() - tap.at > TAP_HOLD_MS) return
+    viewer.zoom = tap.before
+    if (render) void this.renderMedia()
+    else this.mediaRedraw = true
+  }
+
+  /** Back to Fit from a zoom or regions; false when already there (a double tap then closes the picture). */
+  private unzoomMedia(): boolean {
+    const viewer = this.viewer
+    if (!viewer?.zoom) return false
+    viewer.zoom = null
+    viewer.lastTap = null
+    void this.renderMedia()
+    return true
+  }
+
+  /**
+   * A swipe on a zoomed picture: in Zoom mode it zooms (down: in, up: out; out past 2x is Fit again), in a
+   * pan mode it moves the view half a screen, in regions it goes to the next or previous region. False at
+   * Fit, where a swipe goes to the next or previous picture.
+   */
+  private swipeZoomed(delta: number): boolean {
+    const viewer = this.viewer
+    const shown = viewer?.shown
+    const zoom = viewer?.zoom
+    if (!viewer || shown?.kind !== 'image' || !zoom) return false
+    viewer.lastTap = null
+    if (zoom.kind === 'regions') {
+      const index = Math.max(0, Math.min(zoom.regions.length - 1, zoom.index + delta))
+      if (index !== zoom.index) { viewer.zoom = { ...zoom, index }; void this.renderMedia() }
+      return true
+    }
+    const steps = zoomSteps(shown.zoom)
+    const view = zoom.mode === 'zoom'
+      ? zoomBy(shown.zoom, steps, zoom.view, delta)
+      : panBy(shown.zoom, steps, zoom.view, zoom.mode === 'panX' ? 'x' : 'y', delta)
+    if (sameView(view, zoom.view)) return true
+    if (zoom.mode !== 'zoom') this.panLead = { dx: Math.sign(view.cx - zoom.view.cx), dy: Math.sign(view.cy - zoom.view.cy) }
+    viewer.zoom = view.step === 0 ? null : { ...zoom, view }
+    void this.renderMedia()
+    return true
   }
 
   private stepMedia(delta: number) {
     const viewer = this.viewer
     if (!viewer) return
+    const ask = this.askShowing()
+    if (ask) {
+      // The answer scrolls; the picture behind it stays where it was.
+      const top = Math.max(0, Math.min(this.askLines(ask).length - PAGE_ROWS, ask.top + delta * 2))
+      if (top !== ask.top) { ask.top = top; void this.renderMedia() }
+      return
+    }
+    if (this.swipeZoomed(delta)) return
+    viewer.lastTap = null
     const shown = viewer.shown
     // An HTML outline scrolls first; at its ends a swipe moves to the next picture.
     if (shown?.kind === 'text') {
@@ -1167,6 +1463,7 @@ export class GlassesController {
   private closeMedia() {
     // Aborts a download still running, so it cannot hold up the next picture.
     this.loader.cancel()
+    this.stopAsk()
     this.viewer = null
     this.screen = this.current ? 'thread' : 'list'
     return this.refresh()
@@ -1179,23 +1476,39 @@ export class GlassesController {
   private renderMedia() {
     const viewer = this.viewer
     if (!viewer) return
+    const ask = this.askShowing()
+    if (ask) return this.renderAsk(ask)
     const media = viewer.items[viewer.index]
     const shown = viewer.shown
     const count = viewer.items.length > 1 ? `${viewer.index + 1}/${viewer.items.length}` : ''
-    const hint = [count, viewer.items.length > 1 ? 'swipe: next' : '', '2x: back'].filter(Boolean).join(' · ')
+    // How the picture is drawn; the menu (tap, then hold) changes it.
+    const drawn = shown?.kind === 'image' ? `${shown.info.kind}${shown.info.inverted ? ' inv' : ''}` : ''
+    if (shown?.kind === 'image' && viewer.zoom) return this.renderZoomed(viewer, media, shown, viewer.zoom)
+    const zoomable = shown?.kind === 'image' && zoomSteps(shown.zoom).length > 1
+    // The hint gives way first, so the title (and any notice, shown in its place) keeps at least half the row.
+    const swipeHint = viewer.items.length > 1 ? 'swipe: next' : ''
+    const tapHint = zoomable ? 'tap: zoom' : ''
+    const hint = [
+      [drawn, count, swipeHint, tapHint, '2x: back'],
+      [drawn, count, tapHint, '2x: back'],
+      [drawn, count, '2x: back'],
+      [count, '2x: back'],
+    ].map(parts => parts.filter(Boolean).join(' · ')).find(h => textWidth(h) + SAFETY_PX + 8 <= MEDIA_HINT_MAX) ?? '2x: back'
     const hintW = textWidth(hint) + SAFETY_PX + 8
     const label = media.kind === 'html' ? 'HTML' : 'image'
     const head: Box[] = [
-      { slot: 'head', x: 0, y: rowY(0), w: FULL_W - hintW, h: rowsH(1), text: fitWidth(`${MEDIA_MARK} ${label}: ${media.name}`, FULL_W - hintW - 8), brightness: BRIGHT },
+      { slot: 'head', x: 0, y: rowY(0), w: FULL_W - hintW, h: rowsH(1), text: fitWidth(this.notice || `${MEDIA_MARK} ${label}: ${media.name}`, FULL_W - hintW - 8), brightness: BRIGHT },
       { slot: 'side', x: FULL_W - hintW, y: rowY(0), w: hintW, h: rowsH(1), text: alignRight(hint, hintW), brightness: DIM },
     ]
     const layout = `media:${media.key}:${shown?.kind ?? 'loading'}:${hintW}`
     if (shown?.kind === 'image') {
-      const { prepared } = shown
+      const { prepared, info } = shown
       const left = Math.floor((MEDIA_BOX.w - prepared.w) / 2)
       const top = rowY(1) + Math.floor((MEDIA_BOX.h - prepared.h) / 2)
-      const tiles: ImageSlot[] = prepared.tiles.map((t, i) => ({ key: `${media.key}#${i}`, x: left + t.x, y: top + t.y, w: t.w, h: t.h, png: t.png }))
-      return this.draw(layout, head, undefined, tiles, ok => {
+      // A different drawing of the same picture is new tiles, so the page is rebuilt and they are sent.
+      const drawing = `${info.kind}:${info.inverted ? 'inv' : 'pos'}`
+      const tiles: ImageSlot[] = prepared.tiles.map((t, i) => ({ key: `${media.key}@${drawing}#${i}`, x: left + t.x, y: top + t.y, w: t.w, h: t.h, png: t.png }))
+      return this.draw(`${layout}:${drawing}`, head, this.pictureMenu(info, false), tiles, ok => {
         // A tile the glasses refused leaves part of a picture up. Show the error instead (a page with no
         // picture containers, which clears the tiles); a tap redraws it from the cached copy.
         if (ok || this.viewer !== viewer || viewer.shown !== shown) return
@@ -1216,6 +1529,606 @@ export class GlassesController {
     }
     const body = !shown ? `Loading ${label}…` : `${shown.message}\n\ntap: try again`
     return this.draw(layout, [...head, { slot: 'body', x: 0, y: rowY(2), w: FULL_W, h: rowsH(7), text: body, brightness: MID }])
+  }
+
+  /**
+   * A zoomed picture or one of its regions, on the whole screen: no header, four containers, and marks
+   * drawn into the picture for what a swipe does (see zoom.ts). The page is only rebuilt when the
+   * picture's place on the screen changes; otherwise only the tiles that changed are sent.
+   */
+  private renderZoomed(viewer: NonNullable<GlassesController['viewer']>, media: Media, shown: Extract<Shown, { kind: 'image' }>, zoom: ZoomState) {
+    const look = { kind: shown.info.kind, inverted: shown.info.inverted }
+    let placed
+    if (zoom.kind === 'regions') {
+      const region = zoom.regions[zoom.index]
+      placed = drawRect(shown.zoom, region, fitScale(region), look)
+    } else {
+      const steps = zoomSteps(shown.zoom)
+      const { step, cx, cy } = zoom.view
+      const rect = viewport(shown.zoom, steps[step].scale, cx, cy)
+      const view = drawRect(shown.zoom, rect, steps[step].scale, look)
+      placed = { ...view, img: markView(view.img, zoom.mode, step, roomAround(shown.zoom, rect)) }
+    }
+    const prepared = toTiles(placed.img)
+    // Keyed by content, so a tile that comes out the same (a mode change that leaves it alone) is not sent again.
+    const tiles: ImageSlot[] = prepared.tiles.map((t, i) => ({ key: `${media.key}#${i}:${crc32(t.png).toString(16)}`, x: placed.x + t.x, y: placed.y + t.y, w: t.w, h: t.h, png: t.png }))
+    const where = `${placed.x},${placed.y},${placed.img.w}x${placed.img.h}`
+    // After a pan, the side the new part of the picture came in from goes out first.
+    const focus = focusOf(tiles, this.panLead)
+    this.panLead = null
+    return this.draw(`media-zoom:${media.key}:${where}`, [], this.pictureMenu(shown.info, zoom.kind === 'regions'), tiles, ok => {
+      if (ok || this.viewer !== viewer || viewer.shown !== shown) return
+      viewer.zoom = null
+      viewer.shown = { kind: 'error', message: 'The glasses did not take the picture.' }
+      if (this.screen === 'media') void this.renderMedia()
+    }, { swap: true, focus })
+  }
+
+  // --- asking about a picture --------------------------------------------------------------
+
+  /** The picture menu, plus Show answer when the picture on screen has an answer put aside. */
+  private pictureMenu(info: RenderInfo, regions: boolean): Array<[number, string]> {
+    const viewer = this.viewer
+    const ask = this.ask
+    const aside = !!ask && !!viewer && ask.hidden && viewer.items[viewer.index]?.key === ask.media.key
+    return [...mediaMenu(info, { regions, council: !!viewer?.council, generate: !aside }), ...(aside ? [[MENU_ASK_SHOW, 'Show answer'] as [number, string]] : [])]
+  }
+
+  /** The ask the media screen is showing instead of the picture, if any. */
+  private askShowing(): AskSession | null {
+    const ask = this.ask
+    return ask && !ask.hidden && this.viewer && this.screen === 'media' ? ask : null
+  }
+
+  /**
+   * Ask about it / Ask council / Read text, from the picture menu. Asking records the question hands-free
+   * (tap sends; the usual pause, grace period and cancel apply); reading sends at once. The machine must
+   * be paired with operate access, since asking starts threads on it.
+   */
+  private async startAsk(mode: AskMode) {
+    const viewer = this.viewer
+    if (this.screen !== 'media' || !viewer || viewer.shown?.kind !== 'image' || this.composeLocked()) return
+    if (this.askShowing()) return
+    this.stopAsk()
+    // Back at Fit, so what the ask leaves behind (a notice when it is stopped) has the header to show in.
+    viewer.zoom = null
+    viewer.lastTap = null
+    const session: AskSession = {
+      run: ++this.askRun, mode, phase: mode === 'read' ? 'sending' : 'recording', hidden: false,
+      machineId: viewer.machineId, pairing: viewer.pairing, threadId: viewer.threadId, media: viewer.items[viewer.index],
+      models: [], answers: [], message: '', startedAt: Date.now(), top: 0, handles: [], timer: undefined,
+    }
+    this.ask = session
+    this.clearNotice()
+    const machine = this.fleet.machine(viewer.machineId)
+    if (!machine || this.pairingOf(viewer.machineId) !== viewer.pairing) return this.failAsk(session, 'That machine is no longer paired.')
+    if (!this.fleet.state.machines.find(m => m.id === viewer.machineId)?.canOperate) {
+      return this.failAsk(session, 'Asking starts a thread, which needs operate access (orchestration:operate). This pairing is read-only: pair the machine again on your phone with operate access.')
+    }
+    if (mode === 'council') {
+      const council = pickCouncil(await machine.config().catch(() => null))
+      if (this.ask !== session) return
+      if (!council) return this.failAsk(session, 'Ask council needs both a Claude and a Codex model on this machine.')
+      session.models = council
+    }
+    if (mode === 'read') return this.sendAsk(session)
+    await this.startHandsFree()
+    // The mic did not open (startRecording said why): back to the picture.
+    if (!this.recorder.busy && this.ask === session && session.phase === 'recording') {
+      this.ask = null
+      await this.refresh()
+    }
+  }
+
+  /** Ends the ask still recording its question (discarded, cancelled, or nothing was said). */
+  private endAskRecording() {
+    if (this.ask?.phase === 'recording') this.ask = null
+  }
+
+  /** Stops whatever an ask is waiting on: its threads' streams and its deadline. */
+  private settleAsk(session: AskSession) {
+    for (const handle of session.handles) handle.close()
+    session.handles = []
+    for (const answer of session.answers) { clearTimeout(answer.candidate?.timer); answer.candidate = null }
+    clearTimeout(session.timer)
+    session.timer = undefined
+  }
+
+  /** Drops the ask (the picture closed, another opened, its machine went): nothing it started is followed. */
+  private stopAsk() {
+    const ask = this.ask
+    if (!ask) return
+    this.ask = null
+    this.settleAsk(ask)
+    if (this.queued?.kind === 'ask' && this.queued.ask === ask) this.hold?.cancel()
+    else if (ask.phase === 'recording' && this.recorder.busy) void this.cancelRecording()
+  }
+
+  private failAsk(session: AskSession, message: string) {
+    this.settleAsk(session)
+    session.phase = 'failed'
+    session.message = message
+    session.top = 0
+    if (this.ask === session && this.screen === 'media') void this.renderMedia()
+  }
+
+  /** The picture as a file for the agent, when it is not a file on the machine already. */
+  private async askImage(machine: Machine, session: AskSession): Promise<Attachment> {
+    const fetched = await machine.media(session.threadId, session.media.source)
+    const mimeType = sniffMime(fetched.bytes, fetched.mimeType)
+    const ext = (mimeType.split('/')[1] ?? 'bin').replace('svg+xml', 'svg').replace('jpeg', 'jpg')
+    const stem = session.media.name.replace(/\.[a-z0-9]{1,5}$/i, '').replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '') || 'picture'
+    return { name: `${stem}.${ext}`, mimeType, bytes: fetched.bytes }
+  }
+
+  /**
+   * Starts the thread (or, for a council, one per model) on the picture's machine, in the project of the
+   * thread the picture is from, then follows them for the answer. Nothing goes out once the ask was
+   * cancelled or the machine was removed or paired again.
+   */
+  private async sendAsk(session: AskSession, wav?: Uint8Array) {
+    // A spoken question comes through deliver(), which set `sending`; Read text starts here directly and
+    // must not clear the flag of another send that is under way.
+    const owner = wav !== undefined
+    if (this.ask !== session) { if (owner) this.sending = false; return }
+    session.phase = 'sending'
+    session.startedAt = Date.now()
+    void this.refresh()
+    const valid = () => this.ask === session && this.pairingOf(session.machineId) === session.pairing
+    const machine = this.fleet.machine(session.machineId)
+    try {
+      if (!machine || !valid()) throw new DestinationChangedError()
+      const { source, name } = session.media
+      // A file is named only by an absolute path: the new thread may start in another workspace than the
+      // one a relative path was written in (a worktree), so otherwise the picture's bytes go along.
+      const byPath = namedByPath(source)
+      const photo = byPath ? undefined : await this.askImage(machine, session)
+      const config = await machine.config().catch(() => null)
+      const settings = this.fleet.state.settings
+      const saved = { ...settings, projectId: machine.projectOf(session.threadId) ?? SCRATCH }
+      // A saved model this machine does not offer gives way to its default, as for a new thread.
+      const base = modelOffered(saved, config) === false ? { ...saved, instanceId: '', model: '' } : saved
+      const targets = session.models.length
+        ? session.models.map(m => ({ label: m.label, settings: { ...base, instanceId: m.instanceId, model: m.model } }))
+        : [{ label: '', settings: base }]
+      const text = askPrompt(session.mode, imageReference(source, name), wav ? voiceText(settings) : undefined)
+      const stamp = new Date().toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+      const what = session.mode === 'read' ? 'read text' : session.mode
+      const ids = await Promise.all(targets.map(t => machine.launch({
+        settings: t.settings, title: `Glasses ${what}${t.label ? ` ${t.label.slice(0, 1)}` : ''} ${stamp}`, text,
+        ...(wav ? { attachment: { name: `voice-${Date.now()}.wav`, mimeType: 'audio/wav', bytes: wav } } : {}),
+        ...(photo ? { photo } : {}),
+        stillValid: valid,
+      })))
+      if (owner) this.sending = false
+      if (this.ask !== session) return // cancelled while the threads started; they keep going on the machine
+      session.answers = targets.map((t, i) => ({ label: t.label, threadId: ids[i], live: null, blocked: false, result: null, candidate: null }))
+      session.phase = 'waiting'
+      session.startedAt = Date.now()
+      session.timer = setTimeout(() => this.askTimedOut(session), ASK_TIMEOUT_MS)
+      session.handles = session.answers.map(answer => machine.openThread(answer.threadId, live => {
+        answer.live = live
+        this.checkAsk(session)
+      }))
+      void this.refresh()
+    } catch (error) {
+      if (owner) this.sending = false
+      if (this.ask !== session) return
+      this.failAsk(session, error instanceof DestinationChangedError
+        ? 'That machine was removed or paired again. Nothing was asked.'
+        : error instanceof Error ? error.message : 'The question could not be sent.')
+    }
+  }
+
+  /** Looks at what each thread has so far; once every one has answered, the ask is done. */
+  private checkAsk(session: AskSession, settled?: AskAnswer) {
+    if (this.ask !== session || session.phase !== 'waiting') return
+    const machine = this.fleet.machine(session.machineId)
+    for (const answer of session.answers) {
+      if (answer.result || !answer.live) continue
+      const thread = machine?.thread(answer.threadId)
+      const state = answerOf(answer.live, thread ? isBusy(thread.status) : null)
+      answer.blocked = state.state === 'blocked'
+      const text = state.state === 'done' ? state.text : null
+      if (text !== null && (thread || (answer === settled && answer.candidate?.text === text))) {
+        answer.result = parseAnswer(text)
+      } else if (text !== null && answer.candidate?.text !== text) {
+        clearTimeout(answer.candidate?.timer)
+        answer.candidate = { text, timer: setTimeout(() => this.checkAsk(session, answer), ASK_SETTLE_MS) }
+      } else if (text === null && answer.candidate) {
+        clearTimeout(answer.candidate.timer)
+        answer.candidate = null
+      }
+    }
+    if (session.answers.length && session.answers.every(a => a.result)) {
+      this.settleAsk(session)
+      session.phase = 'done'
+      session.top = 0
+      if (this.screen === 'media') void this.renderMedia()
+    } else if (this.screen === 'media') this.scheduleRender()
+  }
+
+  private askTimedOut(session: AskSession) {
+    if (this.ask !== session || session.phase !== 'waiting') return
+    const missing = session.answers.filter(a => !a.result)
+    const seconds = Math.round(ASK_TIMEOUT_MS / 1000)
+    if (missing.length === session.answers.length) {
+      return this.failAsk(session, `No answer after ${seconds} s. The thread keeps going on your machine; its reply will be there.`)
+    }
+    this.settleAsk(session)
+    session.message = `No answer from ${missing.map(a => a.label || 'the agent').join(' and ')} after ${seconds} s.`
+    session.phase = 'done'
+    if (this.screen === 'media') void this.renderMedia()
+  }
+
+  /** Double tap on the answer view: stop waiting, or put the answer aside and go back to the picture. */
+  private backFromAsk(ask: AskSession) {
+    if (ask.phase === 'done') {
+      ask.hidden = true
+      return void this.renderMedia()
+    }
+    const waiting = ask.phase === 'sending' || ask.phase === 'waiting'
+    this.stopAsk()
+    if (waiting) void this.showNotice('Stopped waiting. Anything already asked keeps going in T3.', 3500)
+    else void this.renderMedia()
+  }
+
+  /** Every region the answers point at, labelled by agent for a council. */
+  private askRegions(ask: AskSession): AskRegion[] {
+    return ask.answers.flatMap(a => (a.result?.regions ?? []).map(r => (a.label ? { ...r, label: `${a.label.slice(0, 1)}: ${r.label}` } : r))).slice(0, ASK_ZOOM_MAX)
+  }
+
+  private askSvg(ask: AskSession): string | null {
+    return ask.answers.find(a => a.result?.svg)?.result?.svg ?? null
+  }
+
+  /** Zoom to: the picture, stepping through the answer's regions from the one picked (swipe for the others). */
+  private zoomToAnswer(index: number) {
+    const ask = this.ask
+    const viewer = this.viewer
+    const shown = viewer?.shown
+    if (this.screen !== 'media' || !ask || !viewer || shown?.kind !== 'image' || viewer.items[viewer.index].key !== ask.media.key) return
+    const regions = this.askRegions(ask)
+    if (!regions[index]) return
+    viewer.zoom = { kind: 'regions', regions: regions.map(r => regionRect(r, shown.zoom)), index }
+    viewer.lastTap = null
+    ask.hidden = true
+    void this.renderMedia()
+  }
+
+  /** Show redraw: the answer's SVG, as a picture of its own next to the one asked about. */
+  private showAskRedraw() {
+    const ask = this.ask
+    const viewer = this.viewer
+    const svg = ask && this.askSvg(ask)
+    if (this.screen !== 'media' || !ask || !viewer || !svg) return
+    const key = `${ask.media.key}#redraw:${hashText(svg)}`
+    let at = viewer.items.findIndex(m => m.key === key)
+    if (at < 0) {
+      at = viewer.items.findIndex(m => m.key === ask.media.key) + 1
+      viewer.items.splice(at, 0, { key, kind: 'image', name: `redraw: ${ask.media.name}`, source: { type: 'data', mimeType: 'image/svg+xml', base64: textBase64(svg) } })
+    }
+    ask.hidden = true
+    viewer.index = at
+    this.loadMedia()
+  }
+
+  private showAskAgain() {
+    const ask = this.ask
+    const viewer = this.viewer
+    if (this.screen !== 'media' || !ask || !viewer || viewer.items[viewer.index].key !== ask.media.key) return
+    ask.hidden = false
+    viewer.zoom = null
+    viewer.lastTap = null
+    void this.renderMedia()
+  }
+
+  private askLines(ask: AskSession): string[] {
+    const wrap = (text: string) => text.split('\n').flatMap(line => (line.trim() ? wrapWidth(line, TEXT_W - 8) : ['']))
+    if (ask.phase === 'failed') return wrap(ask.message)
+    if (ask.phase === 'recording') {
+      const who = ask.models.length ? ask.models.map(m => m.label).join(' and ') : 'an agent'
+      return wrap(`Ask ${who} about this picture.\n\nSay your question, then tap to send.\nDouble tap pauses; a swipe then discards it.`)
+    }
+    if (ask.phase === 'sending') return wrap(ask.mode === 'read' ? 'Sending the picture to have its text read…' : 'Sending your question…')
+    const lines: string[] = ask.message ? [...wrap(ask.message), ''] : []
+    for (const answer of ask.answers) {
+      if (answer.label) lines.push(`── ${answer.label} ──`)
+      if (answer.result) lines.push(...wrap(answer.result.text || '(the answer had no text)'))
+      else if (answer.blocked) lines.push(...wrap('Waiting for an approval in T3: answer it on your phone or computer.'))
+      else lines.push(ask.phase === 'done' ? 'No answer in time.' : ask.mode === 'read' ? 'Reading…' : 'Thinking…')
+      lines.push('')
+    }
+    if (ask.phase === 'done') {
+      const regions = this.askRegions(ask).length
+      if (regions) lines.push(`${MEDIA_MARK} ${regions} region${regions > 1 ? 's' : ''}: tap+hold, then Zoom to`)
+      if (this.askSvg(ask)) lines.push(`${MEDIA_MARK} a redraw: tap+hold, then Show redraw`)
+    }
+    while (lines.at(-1) === '') lines.pop()
+    return lines
+  }
+
+  private askStatus(ask: AskSession): { text: string; brightness: number } {
+    if (this.recorder.busy || this.hold || this.sending) return this.statusRow(false)
+    if (this.notice) return { text: this.notice, brightness: BRIGHT }
+    const seconds = Math.floor((Date.now() - ask.startedAt) / 1000)
+    if (ask.phase === 'recording') return { text: '● opening mic…', brightness: BRIGHT }
+    if (ask.phase === 'sending') return { text: `${spinner(this.tick)} sending · double tap: cancel`, brightness: BRIGHT }
+    if (ask.phase === 'waiting') {
+      const slow = Date.now() - ask.startedAt >= ASK_SLOW_MS ? 'still waiting' : 'waiting for the answer'
+      return { text: `${spinner(this.tick)} ${slow} ${seconds}s / ${Math.round(ASK_TIMEOUT_MS / 1000)}s · double tap: cancel`, brightness: BRIGHT }
+    }
+    if (ask.phase === 'done' && this.askRegions(ask).length) return { text: 'tap+hold: zoom to · double tap: back to picture', brightness: DIM }
+    return { text: 'double tap: back to picture', brightness: DIM }
+  }
+
+  private askMenu(ask: AskSession): Array<[number, string]> {
+    if (this.hold || (this.latched && this.recorder.busy)) return this.voiceMenu()
+    if (ask.phase === 'sending' || ask.phase === 'waiting') return [[MENU_ASK_BACK, 'Stop waiting']]
+    if (ask.phase !== 'done') return [[MENU_ASK_BACK, 'Back to picture']]
+    return [
+      ...this.askRegions(ask).map((r, i): [number, string] => [MENU_ASK_ZOOM + i, `Zoom to: ${r.label}`]),
+      ...(this.askSvg(ask) ? [[MENU_ASK_REDRAW, 'Show redraw'] as [number, string]] : []),
+      [MENU_ASK_BACK, 'Back to picture'],
+    ]
+  }
+
+  /** The answer view: the question's state, then the answer (A and B for a council), scrolled with swipes. */
+  private renderAsk(ask: AskSession) {
+    const title = ask.mode === 'read' ? 'Read text' : ask.mode === 'council' ? 'Council' : 'Ask'
+    const lines = this.askLines(ask)
+    ask.top = Math.max(0, Math.min(ask.top, lines.length - PAGE_ROWS))
+    const bar = scrollbar(lines.length, ask.top, PAGE_ROWS)
+    const width = FULL_W - (bar.thumb ? BAR_W + 4 : 0)
+    const hint = ask.phase === 'done' && lines.length > PAGE_ROWS ? 'swipe: scroll' : ''
+    const hintW = hint ? textWidth(hint) + SAFETY_PX + 8 : 0
+    const status = this.askStatus(ask)
+    return this.draw(`ask:${ask.run}:${ask.phase}:${bar.thumb ? 'bar' : 'nobar'}:${hintW}`, [
+      { slot: 'head', x: 0, y: rowY(0), w: FULL_W - hintW, h: rowsH(1), text: fitWidth(`${MEDIA_MARK} ${title}: ${ask.media.name}`, FULL_W - hintW - 8), brightness: BRIGHT },
+      ...(hintW ? [{ slot: 'side' as const, x: FULL_W - hintW, y: rowY(0), w: hintW, h: rowsH(1), text: alignRight(hint, hintW), brightness: DIM }] : []),
+      { slot: 'body', x: 0, y: rowY(1), w: width, h: rowsH(PAGE_ROWS), text: lines.slice(ask.top, ask.top + PAGE_ROWS).map(l => clipWidth(l, width - 6)).join('\n'), brightness: MID },
+      ...(bar.thumb ? this.barBoxes(bar, rowY(1), rowsH(PAGE_ROWS)) : []),
+      { slot: 'status', x: 0, y: rowY(1 + PAGE_ROWS), w: FULL_W, h: rowsH(1), text: fitWidth(status.text, FULL_W - 4), brightness: status.brightness },
+    ], this.askMenu(ask))
+  }
+
+  // --- generating a picture ----------------------------------------------------------------
+
+  /** A picture being generated (see GenerateSession); the generate screen shows it. */
+  private gen: GenerateSession | null = null
+  private genRun = 0
+  /** Where the generate screen started from (for a session already dropped, the list). */
+  private genFrom: 'list' | 'media' = 'list'
+
+  /** Where leaving the generate screen goes: the picture it was started on, if still open, else the thread or list. */
+  private generateOrigin(): Screen {
+    if (this.genFrom === 'media' && this.viewer) return 'media'
+    return this.current ? 'thread' : 'list'
+  }
+
+  /**
+   * Generate picture, from the list menu or the picture menu. Picks the machine (the setting, or Auto,
+   * which prefers the NAS), then records the brief hands-free: tap sends, and the usual pause, grace
+   * period and cancel apply. The machine must be paired with operate access, since this starts a thread.
+   */
+  private async startGenerate(from: 'list' | 'media') {
+    if (this.gen || this.composeLocked()) return
+    const state = this.fleet.state
+    const viewer = from === 'media' ? this.viewer : null
+    // Back at Fit, so a notice (no machine, or the generate cancelled) has the picture's header to show in.
+    if (viewer) { viewer.zoom = null; viewer.lastTap = null }
+    const current = viewer?.machineId ?? this.current?.machineId ?? this.fleet.defaultMachine?.id ?? null
+    const id = pickGenerateMachine(state.machines, state.settings.generateMachine, current)
+    const machine = id ? this.fleet.machine(id) : undefined
+    const pairing = id ? this.pairingOf(id) : null
+    if (!id || !machine || !pairing) return void this.showNotice('No machine to generate on. Pair one on your phone.', 4000)
+    if (from === 'media') this.stopAsk()
+    // A picture's thread keeps its project (so the new picture lands next to it); else the saved project.
+    const saved = projectOn(state.settings.projectId, machine.projects())
+    const projectId = viewer && viewer.machineId === id ? machine.projectOf(viewer.threadId) ?? saved : saved
+    const gen: GenerateSession = {
+      run: ++this.genRun, phase: 'recording', from, machineId: id, pairing, label: machine.record.label, projectId,
+      glassesMode: state.settings.generateGlassesMode, model: '', threadId: '', live: null, blocked: false, message: '',
+      startedAt: Date.now(), handle: null, timer: undefined,
+    }
+    this.gen = gen
+    this.genFrom = from
+    this.screen = 'generate'
+    this.clearNotice()
+    if (!state.machines.find(m => m.id === id)?.canOperate) {
+      return this.failGenerate(gen, `Generating starts a thread on ${gen.label}, which needs operate access (orchestration:operate). This pairing is read-only: pair the machine again on your phone with operate access.`)
+    }
+    await this.startHandsFree()
+    // The mic did not open (startRecording said why): back to where it started.
+    if (!this.recorder.busy && this.gen === gen && gen.phase === 'recording') this.leaveGenerate(true)
+  }
+
+  /** Stops what a generate session is waiting on: its thread's stream and its deadline. */
+  private settleGenerate(gen: GenerateSession) {
+    gen.handle?.close()
+    gen.handle = null
+    clearTimeout(gen.timer)
+    gen.timer = undefined
+  }
+
+  /** Drops the session (cancelled, its machine went, the app is closing): nothing it started is followed. */
+  private stopGenerate() {
+    const gen = this.gen
+    if (!gen) return
+    this.gen = null
+    this.settleGenerate(gen)
+    if (this.queued?.kind === 'generate' && this.queued.gen === gen) this.hold?.cancel()
+    else if (gen.phase === 'recording' && this.recorder.busy) void this.cancelRecording()
+  }
+
+  /** Drops the session and goes back to where it started. */
+  private leaveGenerate(render = false) {
+    this.stopGenerate()
+    if (this.screen === 'generate') this.screen = this.generateOrigin()
+    if (render) void this.refresh()
+  }
+
+  /** Ends a session still recording its brief (discarded, cancelled, or nothing was said). */
+  private endGenerateRecording() {
+    if (this.gen?.phase !== 'recording') return
+    this.gen = null
+    if (this.screen === 'generate') this.screen = this.generateOrigin()
+  }
+
+  private failGenerate(gen: GenerateSession, message: string) {
+    this.settleGenerate(gen)
+    gen.phase = 'failed'
+    gen.message = message
+    if (this.gen === gen && this.screen === 'generate') void this.renderGenerate()
+  }
+
+  /** After the fleet changes: a session whose machine went or was paired again is dropped; a waiting one looks again. */
+  private checkGenerateFleet(gen: GenerateSession) {
+    if (gen.phase === 'failed') return
+    if (this.pairingOf(gen.machineId) !== gen.pairing) {
+      const recording = gen.phase === 'recording'
+      if (recording) { this.stopGenerate(); this.gen = gen } // keep it on screen as failed
+      return this.failGenerate(gen, `${gen.label} was removed or paired again. ${recording ? 'Nothing was sent.' : 'Stopped waiting for the picture.'}`)
+    }
+    if (gen.phase === 'waiting') this.checkGenerate(gen)
+  }
+
+  /** Double tap (or Stop waiting) on the generate screen: stop waiting, or go back after a failure. */
+  private backFromGenerate(gen: GenerateSession) {
+    const waiting = gen.phase === 'sending' || gen.phase === 'waiting'
+    this.leaveGenerate(!waiting)
+    if (waiting) void this.showNotice('Stopped waiting. The picture thread keeps going in T3.', 3500)
+  }
+
+  /**
+   * Starts the thread on the chosen machine: a Codex model when it offers one, the brief as a WAV and the
+   * prompt (with Glasses mode when on). Nothing goes out once cancelled or the machine changed.
+   */
+  private async sendGenerate(gen: GenerateSession, wav: Uint8Array) {
+    if (this.gen !== gen) { this.sending = false; return }
+    gen.phase = 'sending'
+    gen.startedAt = Date.now()
+    void this.refresh()
+    const valid = () => this.gen === gen && this.pairingOf(gen.machineId) === gen.pairing
+    const machine = this.fleet.machine(gen.machineId)
+    try {
+      if (!machine || !valid()) throw new DestinationChangedError()
+      const config = await machine.config().catch(() => null)
+      const settings = this.fleet.state.settings
+      const saved = { ...settings, projectId: gen.projectId }
+      const codex = codexModel(config)
+      // No Codex model here: the saved model if this machine offers it, else its default.
+      const chosen = codex ? { ...saved, ...codex } : modelOffered(saved, config) === false ? { ...saved, instanceId: '', model: '' } : saved
+      gen.model = chosen.model || config?.defaultModel?.model || ''
+      const stamp = new Date().toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+      const threadId = await machine.launch({
+        settings: chosen, title: `Glasses picture ${stamp}`, text: generatePrompt(gen.glassesMode, voiceText(settings)),
+        attachment: { name: `brief-${Date.now()}.wav`, mimeType: 'audio/wav', bytes: wav },
+        stillValid: valid,
+      })
+      this.sending = false
+      // Cancelled, or failed (its machine went or was paired again), while the thread started: it keeps
+      // going on the machine, and is not followed.
+      if (this.gen !== gen || gen.phase !== 'sending') return
+      gen.threadId = threadId
+      gen.phase = 'waiting'
+      gen.startedAt = Date.now()
+      gen.timer = setTimeout(() => this.generateTimedOut(gen), GENERATE_TIMEOUT_MS)
+      gen.handle = machine.openThread(threadId, live => {
+        gen.live = live
+        this.checkGenerate(gen)
+      })
+      void this.refresh()
+    } catch (error) {
+      this.sending = false
+      if (this.gen !== gen || gen.phase !== 'sending') return
+      this.failGenerate(gen, error instanceof DestinationChangedError
+        ? `${gen.label} was removed or paired again. Nothing was sent.`
+        : error instanceof Error ? error.message : 'The brief could not be sent.')
+    }
+  }
+
+  /** Looks at the thread's reply: a linked picture opens in the viewer; a reply without one is shown. */
+  private checkGenerate(gen: GenerateSession) {
+    if (this.gen !== gen || gen.phase !== 'waiting' || !gen.live) return
+    const thread = this.fleet.machine(gen.machineId)?.thread(gen.threadId)
+    const state = generatedOf(gen.live, thread ? isBusy(thread.status) : null)
+    gen.blocked = state.state === 'blocked'
+    if (state.state !== 'done') { if (this.screen === 'generate') this.scheduleRender(); return }
+    if (!state.media.length) {
+      const said = stripImages(state.text).replace(/\s+/g, ' ').trim()
+      return this.failGenerate(gen, `The reply had no picture the glasses can show.${said ? `\n\n${said.slice(0, 400)}` : ''}`)
+    }
+    this.settleGenerate(gen)
+    this.gen = null
+    // Only while its screen is up; it never takes over another screen.
+    if (this.screen !== 'generate') return void this.showNotice('Your picture is ready in T3.', 4000)
+    this.openGenerated(gen, state.media)
+  }
+
+  private generateTimedOut(gen: GenerateSession) {
+    if (this.gen !== gen || gen.phase !== 'waiting') return
+    this.failGenerate(gen, `No picture after ${Math.round(GENERATE_TIMEOUT_MS / 60_000)} min. The thread keeps going on ${gen.label}; its reply will be there.`)
+  }
+
+  /**
+   * The new picture, full screen in the viewer (its thread's pictures, newest shown): zoom and the picture
+   * menu work as for any other. With Glasses mode the picture is line art, so it is drawn as a diagram.
+   */
+  private openGenerated(gen: GenerateSession, media: Media[]) {
+    this.loader.cancel()
+    this.stopAsk()
+    const scope = `${gen.pairing}|${gen.threadId}|`
+    const items = media.map(m => ({ ...m, key: scope + m.key }))
+    const choices = new Map<string, RenderChoice>(gen.glassesMode ? items.map(m => [m.key, { kind: 'diagram', invert: false }]) : [])
+    const viewer = { machineId: gen.machineId, pairing: gen.pairing, threadId: gen.threadId, items, index: items.length - 1, top: 0, shown: null, choices, zoom: null, lastTap: null, council: false }
+    this.viewer = viewer
+    this.screen = 'media'
+    this.clearNotice()
+    this.loadMedia()
+    this.detectCouncil(viewer)
+  }
+
+  private generateLines(gen: GenerateSession): string[] {
+    const wrap = (text: string) => text.split('\n').flatMap(line => (line.trim() ? wrapWidth(line, TEXT_W - 8) : ['']))
+    if (gen.phase === 'failed') return wrap(gen.message)
+    const mode = `Glasses mode: ${gen.glassesMode ? 'on' : 'off'} · saved to generated/`
+    if (gen.phase === 'recording') return wrap(`Say what to draw, then tap to send.\nDouble tap pauses; a swipe then discards it.\n\nOn ${gen.label}. ${mode}`)
+    if (gen.phase === 'sending') return wrap(`Sending your brief to ${gen.label}…\n\n${mode}`)
+    if (gen.blocked) return wrap(`Waiting for an approval in T3: answer it on your phone or computer.\n\n${mode}`)
+    return wrap(`Generating on ${gen.label}${gen.model ? ` with ${gen.model}` : ''}…\nIt opens here when it is ready.\n\n${mode}`)
+  }
+
+  private generateStatus(gen: GenerateSession): { text: string; brightness: number } {
+    if (this.recorder.busy || this.hold || this.sending) return this.statusRow(false)
+    if (this.notice) return { text: this.notice, brightness: BRIGHT }
+    if (gen.phase === 'recording') return { text: '● opening mic…', brightness: BRIGHT }
+    if (gen.phase === 'sending') return { text: `${spinner(this.tick)} sending · double tap: cancel`, brightness: BRIGHT }
+    if (gen.phase === 'waiting') {
+      const elapsed = Date.now() - gen.startedAt
+      const what = elapsed >= GENERATE_SLOW_MS ? 'still generating' : 'generating'
+      return { text: `${spinner(this.tick)} ${what} ${Math.floor(elapsed / 1000)}s / ${Math.round(GENERATE_TIMEOUT_MS / 1000)}s · double tap: cancel`, brightness: BRIGHT }
+    }
+    return { text: 'double tap: back', brightness: DIM }
+  }
+
+  private generateMenu(gen: GenerateSession): Array<[number, string]> {
+    if (this.hold || (this.latched && this.recorder.busy)) return this.voiceMenu()
+    if (gen.phase === 'sending' || gen.phase === 'waiting') return [[MENU_GEN_STOP, 'Stop waiting']]
+    return [[MENU_GEN_STOP, 'Back']]
+  }
+
+  /** The generate screen: what is happening, then the status row with the elapsed time. */
+  private renderGenerate() {
+    const gen = this.gen
+    if (!gen) return
+    const lines = this.generateLines(gen).slice(0, PAGE_ROWS)
+    const status = this.generateStatus(gen)
+    return this.draw(`generate:${gen.run}:${gen.phase}`, [
+      { slot: 'head', x: 0, y: rowY(0), w: FULL_W, h: rowsH(1), text: fitWidth(`${MEDIA_MARK} Generate picture`, FULL_W - 8), brightness: BRIGHT },
+      { slot: 'body', x: 0, y: rowY(1), w: FULL_W, h: rowsH(PAGE_ROWS), text: lines.map(l => clipWidth(l, FULL_W - 6)).join('\n'), brightness: MID },
+      { slot: 'status', x: 0, y: rowY(1 + PAGE_ROWS), w: FULL_W, h: rowsH(1), text: fitWidth(status.text, FULL_W - 4), brightness: status.brightness },
+    ], this.generateMenu(gen))
   }
 
   /** The time of day at the right end of the header row, or nothing (and no reserved width) when hidden. */
@@ -1693,12 +2606,18 @@ export class GlassesController {
     if (this.hold || this.snapping) return
     if (this.screen === 'answer' && this.answer?.request.kind !== 'question') return
     const onPage = this.screen === 'list' && this.page !== null && isThreadPage(this.page)
-    if ((this.screen !== 'thread' && this.screen !== 'compose' && this.screen !== 'answer' && !onPage) || this.sending) return
+    // On a picture only to ask about it (Ask about it / Ask council in its menu).
+    const asking = this.askShowing()?.phase === 'recording' ? this.ask : null
+    // On the generate screen only for its brief.
+    const generating = this.screen === 'generate' && this.gen?.phase === 'recording' ? this.gen : null
+    if ((this.screen !== 'thread' && this.screen !== 'compose' && this.screen !== 'answer' && !onPage && !asking && !generating) || this.sending) return
     if (this.recorder.busy && !this.recorder.paused) return
     const resuming = this.recorder.paused
     // Open the request socket now so sending on release doesn't wait for a handshake.
     const pageMeta = onPage ? this.threadPage(this.page!) : undefined
     const target = this.screen === 'compose' ? this.fleet.defaultMachine
+      : asking ? this.fleet.machine(asking.machineId)
+      : generating ? this.fleet.machine(generating.machineId)
       : pageMeta ? this.fleet.machine(pageMeta.machineId) : this.current && this.machineOf(this.current)
     target?.warm()
     this.clearNotice()
@@ -1716,10 +2635,11 @@ export class GlassesController {
     const recording = await this.recorder.release()
     // A Snap & Ask photo goes with this recording or not at all.
     const photo = this.photo
-    if (!recording) { this.photo = null; return this.refresh() }
+    // Released while the mic was still opening: the question is taken once it opens (startRecording).
+    if (!recording) { this.photo = null; if (!this.recorder.busy) { this.endAskRecording(); this.endGenerateRecording() } return this.refresh() }
     // Nothing is uploaded unless it is audible speech.
     const problem = audioProblem(recording.pcm)
-    if (problem) { this.photo = null; return this.showNotice(AUDIO_PROBLEM_TEXT[problem]) }
+    if (problem) { this.photo = null; this.endAskRecording(); this.endGenerateRecording(); return this.showNotice(AUDIO_PROBLEM_TEXT[problem]) }
     const ms = durationMs(recording.pcm)
     if (photo && this.snapOrigin() !== photo.dest.screen) {
       this.photo = null
@@ -1742,6 +2662,8 @@ export class GlassesController {
     const target = this.voiceTarget()
     if (!target) return this.showNotice('This thread is no longer available.')
     this.queued = target
+    if (target.kind === 'ask') { target.ask.phase = 'sending'; void this.refresh() }
+    if (target.kind === 'generate') { target.gen.phase = 'sending'; void this.refresh() }
     try {
       await this.deliver(target, wav, ms, photo ?? undefined)
     } finally {
@@ -1766,6 +2688,8 @@ export class GlassesController {
       if (result !== 'sent') {
         this.cancelledAt = Date.now()
         this.photo = null
+        if (target.kind === 'ask' && this.ask === target.ask) this.ask = null
+        if (target.kind === 'generate' && this.gen === target.gen) this.leaveGenerate()
         return this.showNotice(result === 'expired' ? `${photo ? 'Photo and voice' : 'Voice message'} discarded (no action).` : 'Cancelled. Nothing was sent.', 3000)
       }
     }
@@ -1785,6 +2709,8 @@ export class GlassesController {
     try {
       if (target.kind === 'new') await this.sendNewThread(target, wav, photo, stillValid)
       else if (target.kind === 'page') await this.sendToPage(target.page, wav)
+      else if (target.kind === 'ask') await this.sendAsk(target.ask, wav)
+      else if (target.kind === 'generate') await this.sendGenerate(target.gen, wav)
       else await this.sendReply(target, wav, ms, photo, stillValid)
     } catch (error) {
       this.sending = false
@@ -1798,6 +2724,14 @@ export class GlassesController {
 
   /** Where a voice message recorded on this screen goes, or null if there is nowhere to send it. */
   private voiceTarget(): VoiceTarget | null {
+    if (this.screen === 'generate') {
+      const gen = this.gen
+      return gen?.phase === 'recording' ? { kind: 'generate', machineId: gen.machineId, gen } : null
+    }
+    if (this.screen === 'media') {
+      const ask = this.askShowing()
+      return ask?.phase === 'recording' ? { kind: 'ask', machineId: ask.machineId, ask } : null
+    }
     if (this.screen === 'compose') {
       const machine = this.fleet.defaultMachine
       // Normalize against the chosen machine before the snapshot: a project or model from another machine is dropped.
@@ -1900,6 +2834,8 @@ export class GlassesController {
   private async cancelRecording(reason?: string) {
     this.latched = false
     this.photo = null
+    this.endAskRecording()
+    this.endGenerateRecording()
     await this.recorder.cancel()
     if (reason) await this.showNotice(reason, 2500)
     else await this.refresh()
@@ -1929,6 +2865,8 @@ export class GlassesController {
     if (any(T.SYSTEM_EXIT_EVENT) || any(T.ABNORMAL_EXIT_EVENT)) {
       this.hold?.cancel()
       if (this.snapping) this.abandonSnap()
+      this.stopAsk()
+      this.stopGenerate()
       void this.cancelRecording()
       return
     }
@@ -1953,6 +2891,21 @@ export class GlassesController {
         void this.toggleSelectedTask()
       } else if (item === MENU_PAGE_REFRESH) {
         void this.refreshThreadPage()
+      } else if (item === MENU_GENERATE) {
+        if (this.screen === 'list') void this.startGenerate('list')
+      } else if (item === MENU_GEN_STOP) {
+        if (this.screen === 'generate' && this.gen) this.backFromGenerate(this.gen)
+      } else if (item === MENU_ASK_BACK) {
+        const ask = this.askShowing()
+        if (ask) this.backFromAsk(ask)
+      } else if (item === MENU_ASK_SHOW) {
+        this.showAskAgain()
+      } else if (item === MENU_ASK_REDRAW) {
+        this.showAskRedraw()
+      } else if (item >= MENU_ASK_ZOOM && item < MENU_ASK_ZOOM + ASK_ZOOM_MAX) {
+        this.zoomToAnswer(item - MENU_ASK_ZOOM)
+      } else if (isMediaMenuItem(item)) {
+        this.pickMediaMenu(item)
       } else if (item === MENU_VIEW_IMAGE) {
         if (this.screen === 'thread') this.openMedia()
       } else if (item === MENU_OPEN_ALERT) {
@@ -1981,7 +2934,7 @@ export class GlassesController {
     // does nothing, so one meant for a notification cannot cancel the message by accident.
     if (this.hold) {
       // A swipe on a picture is never "send now", however the picture came to be up.
-      if (text === T.SCROLL_TOP_EVENT || text === T.SCROLL_BOTTOM_EVENT) { if (this.screen !== 'media') holdInput(this.hold, 'swipe') }
+      if (text === T.SCROLL_TOP_EVENT || text === T.SCROLL_BOTTOM_EVENT) { if (this.screen !== 'media' || this.askShowing()) holdInput(this.hold, 'swipe') }
       else if (sys === T.LONG_PRESS_EVENT) holdInput(this.hold, 'longPress')
       else if (any(T.FOREGROUND_EXIT_EVENT)) holdInput(this.hold, 'foregroundExit') // a notification or the Even menu is up
       else if (any(T.FOREGROUND_ENTER_EVENT)) holdInput(this.hold, 'foregroundEnter')
@@ -1990,10 +2943,20 @@ export class GlassesController {
     }
     // Something else took the screen (a notification, the Even menu): pause, don't lose the recording.
     if (any(T.FOREGROUND_EXIT_EVENT)) {
+      // The Even menu can open with no hold reported: the tap just before it did not mean to change the
+      // picture. Its view goes back now, but is only drawn once the glasses are back, not under the menu.
+      if (this.screen === 'media') this.undoMediaTap(false)
       void this.pauseRecording()
       return
     }
-    if (any(T.FOREGROUND_ENTER_EVENT)) { void this.fleet.machine(this.current?.machineId ?? this.fleet.defaultMachine?.id)?.poll(); return }
+    if (any(T.FOREGROUND_ENTER_EVENT)) {
+      if (this.mediaRedraw) {
+        this.mediaRedraw = false
+        if (this.screen === 'media') void this.renderMedia()
+      }
+      void this.fleet.machine(this.current?.machineId ?? this.fleet.defaultMachine?.id)?.poll()
+      return
+    }
 
     // The phone's camera is open: a double tap gives up on it (the host may never answer).
     if (this.snapping) {
@@ -2006,7 +2969,12 @@ export class GlassesController {
       if (this.recorder.recording || (this.recorder.busy && !this.recorder.paused)) void this.pauseRecording()
       else if (this.recorder.paused) return
       else if (this.screen === 'answer') void this.closeAnswer()
-      else if (this.screen === 'media') void this.closeMedia()
+      else if (this.screen === 'generate') { if (this.gen) this.backFromGenerate(this.gen); else this.leaveGenerate(true) }
+      else if (this.screen === 'media') {
+        const ask = this.askShowing()
+        if (ask) this.backFromAsk(ask)
+        else if (!this.unzoomMedia()) void this.closeMedia()
+      }
       else if (this.screen === 'thread') void this.closeThread()
       else if (this.screen === 'compose') { this.screen = 'list'; void this.renderList() }
       else if (this.armed) { this.armed = null; void this.renderList() }
@@ -2018,7 +2986,8 @@ export class GlassesController {
     if (sys === T.LONG_PRESS_EVENT) {
       if (this.latched && !this.recorder.paused) return // hands-free: the touchpad is not held
       this.latched = false // holding to continue a paused hands-free recording goes back to push-to-talk
-      if (this.screen === 'media') return // a picture is being looked at; hold to talk from the thread
+      // A picture is being looked at; hold to talk from the thread. Only a paused question about it resumes here.
+      if (this.screen === 'media' && !(this.askShowing()?.phase === 'recording' && this.recorder.paused)) { this.undoMediaTap(); return }
       if (this.screen === 'list' && this.page && isThreadPage(this.page)) void this.startRecording()
       else if (this.screen === 'list') { if (this.page === 'pinned' || this.page === 'chats') this.jumpToTop() }
       else void this.startRecording()
@@ -2063,7 +3032,11 @@ export class GlassesController {
         else { this.scroll = jumpToBottom(this.scroll); void this.renderThread() }
       }
       // Tap on a picture that failed to load tries again.
+      // The answer view: a tap does nothing (swipes scroll it, the menu acts on it).
+      else if (this.screen === 'media' && this.askShowing()) return
       else if (this.screen === 'media' && this.viewer?.shown?.kind === 'error' && !this.composeLocked()) this.loadMedia()
+      // Tap on a picture zooms in, or (zoomed) changes what a swipe does.
+      else if (this.screen === 'media' && !this.composeLocked()) this.tapMedia()
       return
     }
 

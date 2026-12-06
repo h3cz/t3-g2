@@ -1,9 +1,10 @@
 import { inflateSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
 import {
-  crc32, crop, ditherFloydSteinberg, encodePng, fitWithin, MAX_TILES, prepareForGlasses, quantize, scaleGray,
-  stretchContrast, TILE_MAX_H, TILE_MAX_W, TILE_MIN, tileGrid, toGray, type Gray,
+  analyse, classify, crc32, crop, ditherFloydSteinberg, encodePng, fitWithin, liftGamma, MAX_TILES, posterize, prepareForGlasses,
+  quantize, renderForGlasses, scaleGray, stretchContrast, thicken, TILE_MAX_H, TILE_MAX_W, TILE_MIN, tileGrid, toGray, type Gray, type Prepared,
 } from './raster'
+import { diagramOnWhite, LINE_EVERY, lightScreenshot, photoGradient, rgbaFromGray, transparentLines } from './testImages'
 
 const ramp = (w: number, h: number): Gray => ({ w, h, data: Uint8Array.from({ length: w * h }, (_, i) => Math.round(((i % w) / (w - 1)) * 255)) })
 const flat = (w: number, h: number, v: number): Gray => ({ w, h, data: new Uint8Array(w * h).fill(v) })
@@ -50,6 +51,10 @@ describe('scaling and grey', () => {
     const rgba = Uint8Array.from([255, 255, 255, 255, 255, 0, 0, 255, 255, 255, 255, 0, 0, 0, 255, 255])
     expect([...toGray(rgba, 4, 1).data]).toEqual([255, 76, 0, 29])
   })
+  it('composites over another background when asked: transparent becomes that, half-transparent blends', () => {
+    const rgba = Uint8Array.from([0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 0, 128])
+    expect([...toGray(rgba, 3, 1, 255).data]).toEqual([255, 0, 127])
+  })
   it('averages when shrinking, so the overall brightness holds', () => {
     const src = ramp(400, 100)
     const small = scaleGray(src, { w: 100, h: 25 })
@@ -95,6 +100,130 @@ describe('dithering to the 16 greys the glasses show', () => {
     const copy = Uint8Array.from(src.data)
     ditherFloydSteinberg(src)
     expect(src.data).toEqual(copy)
+  })
+  it('is serpentine: odd rows run right to left, so their error moves left', () => {
+    // Row 1 is [0, 100, 100] in two levels. Right to left: 100 -> 0 carries 7/16 of 100 left, making the
+    // middle 143.75 -> 255. Left to right would have given [0, 0, 255] instead.
+    const img: Gray = { w: 3, h: 2, data: Uint8Array.from([0, 0, 0, 0, 100, 100]) }
+    expect([...ditherFloydSteinberg(img, 2).data.subarray(3)]).toEqual([0, 255, 0])
+  })
+  it('posterizes to a few flat levels without dithering', () => {
+    const out = posterize(ramp(256, 2), 4)
+    expect(new Set(out.data)).toEqual(new Set([0, 85, 170, 255]))
+    // Neighbours in a flat run stay equal: no dither pattern.
+    expect(out.data[10]).toBe(out.data[11])
+  })
+})
+
+describe('line art helpers', () => {
+  it('lifts the mid tones, leaving black and white alone', () => {
+    const out = liftGamma({ w: 3, h: 1, data: Uint8Array.from([0, 64, 255]) }, 0.7)
+    expect(out.data[0]).toBe(0)
+    expect(out.data[1]).toBeGreaterThan(64)
+    expect(out.data[2]).toBe(255)
+  })
+  it('thickens a one-pixel bright line with a max filter, a dark one with a min filter', () => {
+    const bright = flat(9, 9, 0)
+    for (let y = 0; y < 9; y++) bright.data[y * 9 + 4] = 255
+    const wide = thicken(bright, 1, true)
+    expect([...wide.data.subarray(0, 9)]).toEqual([0, 0, 0, 255, 255, 255, 0, 0, 0])
+    const dark = flat(9, 9, 255)
+    for (let x = 0; x < 9; x++) dark.data[4 * 9 + x] = 0
+    const heavy = thicken(dark, 2, false)
+    expect([...Array.from({ length: 9 }, (_, y) => heavy.data[y * 9])]).toEqual([255, 255, 0, 0, 0, 0, 0, 255, 255])
+  })
+})
+
+/** The whole picture back from its tiles. */
+function untile(p: Prepared): Gray {
+  const data = new Uint8Array(p.w * p.h)
+  for (const t of p.tiles) {
+    const png = readPng(t.png)
+    for (let y = 0; y < t.h; y++) data.set(png.pixels.subarray(y * t.w, (y + 1) * t.w), (t.y + y) * p.w + t.x)
+  }
+  return { w: p.w, h: p.h, data }
+}
+
+describe('telling pictures apart', () => {
+  it('a diagram on white is a diagram', () => {
+    expect(classify(analyse(diagramOnWhite()))).toBe('diagram')
+  })
+  it('black lines on a transparent sheet are a diagram, to be put on white (not lost on black)', () => {
+    const stats = analyse(transparentLines())
+    expect(stats.transparent).toBeGreaterThan(0.9)
+    expect(stats.inkDark).toBe(true)
+    expect(classify(stats)).toBe('diagram')
+  })
+  it('a smooth gradient is a photo', () => {
+    expect(classify(analyse(photoGradient()))).toBe('photo')
+    expect(classify(analyse(rgbaFromGray(ramp(400, 200))))).toBe('photo')
+  })
+  it('a light interface with text is a screenshot', () => {
+    expect(classify(analyse(lightScreenshot()))).toBe('screenshot')
+  })
+})
+
+describe('drawing each kind', () => {
+  const BOX = { w: 576, h: 257 }
+
+  it('a diagram on white is inverted: black ground, bright strokes, 4 flat levels', () => {
+    const { prepared, info } = renderForGlasses(diagramOnWhite(), BOX)
+    expect(info).toMatchObject({ detected: 'diagram', kind: 'diagram', inverted: true })
+    const out = untile(prepared)
+    expect([...new Set(out.data)].every(v => [0, 85, 170, 255].includes(v))).toBe(true)
+    expect(out.data[0]).toBe(0) // the white page is now black
+    // The 2 px horizontal connector (source y 174-175, scaled by 257/600) is lit along its run.
+    const y = Math.round(175 * (prepared.h / 600))
+    const lit = Array.from({ length: 40 }, (_, i) => Math.max(out.data[(y - 1) * out.w + 200 + i], out.data[y * out.w + 200 + i]))
+    expect(Math.min(...lit)).toBeGreaterThanOrEqual(170)
+  })
+
+  it('a transparent PNG with black lines comes out as bright lines on black, thickened so none vanish', () => {
+    const src = transparentLines()
+    const { prepared, info } = renderForGlasses(src, BOX)
+    expect(info).toMatchObject({ kind: 'diagram', inverted: true })
+    const out = untile(prepared)
+    const scale = prepared.w / src.w
+    expect(scale).toBeLessThan(0.5) // the case that needs thickening
+    // Every vertical line shows up bright in the middle row.
+    const mid = Math.floor(out.h / 2)
+    for (let x = 30; x < src.w; x += LINE_EVERY) {
+      const at = Math.round(x * scale)
+      const near = [at - 1, at, at + 1].filter(c => c >= 0 && c < out.w).map(c => out.data[mid * out.w + c])
+      expect(Math.max(...near)).toBeGreaterThanOrEqual(170)
+    }
+    // Between lines it stays black.
+    const gap = Math.round(60 * scale)
+    expect(out.data[Math.round(60 * scale) * out.w + gap]).toBe(0)
+    // Over black (the old way), the same picture was nothing at all.
+    expect(toGray(src.data, src.w, src.h).data.every(v => v === 0)).toBe(true)
+  })
+
+  it('a photo is not inverted and keeps its dithered 16 greys', () => {
+    const { prepared, info } = renderForGlasses(photoGradient(), BOX)
+    expect(info).toMatchObject({ detected: 'photo', kind: 'photo', inverted: false })
+    const out = untile(prepared)
+    const levels = [...new Set(out.data)]
+    expect(levels.every(v => v % 17 === 0)).toBe(true)
+    expect(levels.length).toBeGreaterThan(10)
+  })
+
+  it('a light screenshot is inverted and not dithered', () => {
+    const { prepared, info } = renderForGlasses(lightScreenshot(), BOX)
+    expect(info).toMatchObject({ kind: 'screenshot', inverted: true })
+    const out = untile(prepared)
+    // The white page (top right, under the title bar) is black now.
+    expect(out.data[Math.round(out.h * 0.95) * out.w + out.w - 4]).toBe(0)
+  })
+
+  it('a manual choice wins over detection; invert flips the kind\'s own choice', () => {
+    const asPhoto = renderForGlasses(diagramOnWhite(), BOX, { kind: 'photo', invert: false })
+    expect(asPhoto.info).toMatchObject({ detected: 'diagram', kind: 'photo', inverted: false })
+    expect(untile(asPhoto.prepared).data[0]).toBe(255) // white stays white
+    const flipped = renderForGlasses(diagramOnWhite(), BOX, { kind: 'auto', invert: true })
+    expect(flipped.info).toMatchObject({ kind: 'diagram', inverted: false })
+    const photoInverted = renderForGlasses(photoGradient(), BOX, { kind: 'auto', invert: true })
+    expect(photoInverted.info.inverted).toBe(true)
   })
 })
 

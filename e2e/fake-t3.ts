@@ -36,6 +36,8 @@ export interface FakeMachine {
   models: string[]
   /** What `attachments.createUploadUrl` hands back as the upload path. */
   uploadPath?: string
+  /** The scopes a pairing is granted; operate access by default. */
+  scope?: string
 }
 
 export interface Recorded {
@@ -88,6 +90,25 @@ export class FakeT3 {
 
   /** RPC tags whose answers are held back until released (to catch the app mid-request). */
   private gates = new Map<string, Promise<void>>()
+  /** Threads the app started, by id: they load like any other thread. */
+  private launched = new Map<string, FakeThread>()
+  /** The reply a started thread gives, from what it was started with; none leaves it without one. */
+  private answer: ((launch: Record<string, unknown>) => string | undefined) | null = null
+
+  /** Files in a thread's workspace that `assets.createUrl` signs and the asset route serves, by workspace path. */
+  private files = new Map<string, { body: Buffer; mimeType: string }>()
+  /** Signed asset tokens handed out, to the workspace path each one serves. */
+  private tokens = new Map<string, string>()
+
+  /** A file the agent "saved": a workspace-relative path the app can sign and download. */
+  serveFile(path: string, body: Buffer, mimeType: string) {
+    this.files.set(path, { body, mimeType })
+  }
+
+  /** Threads the app starts from now on reply as `answer` says. */
+  answerLaunches(answer: (launch: Record<string, unknown>) => string | undefined) {
+    this.answer = answer
+  }
 
   private constructor(readonly machines: FakeMachine[]) {}
 
@@ -137,14 +158,20 @@ export class FakeT3 {
     const path = url.pathname
     if (path === '/.well-known/t3/environment') return json({ environmentId: m.environmentId, label: m.label })
     if (path === '/oauth/token') {
-      return json({ access_token: `token-${m.environmentId}`, expires_in: 3600, scope: 'orchestration:read orchestration:operate' })
+      return json({ access_token: `token-${m.environmentId}`, expires_in: 3600, scope: m.scope ?? 'orchestration:read orchestration:operate' })
     }
     if (path === '/api/auth/websocket-ticket') return json({ ticket: `ticket-${m.environmentId}` })
     if (path === '/api/orchestration/shell') return json({ threads: m.threads.map(shellThread), projects: m.projects })
     const thread = /^\/api\/orchestration\/threads\/([^/]+)\/bounded$/.exec(path)
     if (thread) {
-      const t = m.threads.find(x => x.id === decodeURIComponent(thread[1]))
+      const id = decodeURIComponent(thread[1])
+      const t = m.threads.find(x => x.id === id) ?? this.launched.get(id)
       return t ? json(threadSnapshot(t)) : json({ error: 'no such thread' }, 404)
+    }
+    const asset = /^\/api\/assets\/([^/]+)\/[^/]+$/.exec(path)
+    if (asset && method === 'GET') {
+      const file = this.files.get(this.tokens.get(asset[1]) ?? '')
+      return file ? route.fulfill({ status: 200, headers: { ...CORS, 'content-type': file.mimeType }, body: file.body }) : json({ error: 'gone' }, 404)
     }
     if (method === 'POST' && path.startsWith('/api/attachments/')) {
       this.uploads.push({ origin: m.origin, path, bytes: request.postDataBuffer() ?? Buffer.alloc(0) })
@@ -185,10 +212,21 @@ export class FakeT3 {
           return ok({ attachmentId: `att-${this.rpcs.length}`, relativeUrl: m.uploadPath ?? `/api/attachments/upload-${this.rpcs.length}` })
         case 'projects.ensureScratch':
           return ok({ projectId: `scratch-${m.environmentId}` })
-        case 'orchestration.launchThread':
-          return ok({ threadId: String(payload.threadId) })
+        case 'orchestration.launchThread': {
+          const threadId = String(payload.threadId)
+          this.launched.set(threadId, { id: threadId, title: String(payload.title), projectId: String(payload.projectId), reply: this.answer?.(payload) })
+          return ok({ threadId })
+        }
         case 'orchestration.dispatchCommand':
           return ok({ sequence: 2 })
+        case 'assets.createUrl': {
+          const resource = (payload.resource ?? {}) as { _tag?: string; path?: string }
+          const file = resource._tag === 'workspace-file' && resource.path ? this.files.get(resource.path) : undefined
+          if (!file) return socket.send(JSON.stringify({ _tag: 'Exit', requestId: id, exit: { _tag: 'Failure', cause: [{ _tag: 'Fail', error: { _tag: 'AssetWorkspaceAssetNotFoundError', message: 'not found' } }] } }))
+          const token = `tok${this.tokens.size + 1}`
+          this.tokens.set(token, resource.path!)
+          return ok({ relativeUrl: `/api/assets/${token}/${resource.path!.split('/').at(-1)}` })
+        }
         default:
           return socket.send(JSON.stringify({ _tag: 'Exit', requestId: id, exit: { _tag: 'Failure', cause: [{ _tag: 'Fail', error: { message: `not faked: ${frame.tag}` } }] } }))
       }

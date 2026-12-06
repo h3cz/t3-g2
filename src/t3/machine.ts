@@ -243,6 +243,11 @@ export class Machine {
     return toPinned(t, projects, { id: this.id, label: this.record.label })
   }
 
+  /** The project a thread this server knows belongs to, if it is in the feed. */
+  projectOf(threadId: string): string | undefined {
+    return this.shell.threads.get(threadId)?.projectId
+  }
+
   projects() {
     return [...this.shell.projects.values()].sort((a, b) => a.title.localeCompare(b.title))
   }

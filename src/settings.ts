@@ -33,6 +33,10 @@ export interface NewThreadSettings {
   dashboardActions: boolean
   /** Show limits that belong to one model (like "Weekly · Fable") on the Usage page, dashboard and in warnings. */
   perModelLimits: boolean
+  /** The machine Generate picture starts its thread on: a machine id, or '' for Auto (prefers the NAS). */
+  generateMachine: string
+  /** Ask generated pictures to suit the glasses: black background, thick bright lines, 2:1, high contrast. */
+  generateGlassesMode: boolean
 }
 
 /** Short alerts across the glasses header. Each is optional. */
@@ -190,6 +194,8 @@ export const DEFAULT_SETTINGS: NewThreadSettings = {
   quickReplies: DEFAULT_QUICK_REPLIES,
   dashboardActions: true,
   perModelLimits: true,
+  generateMachine: '',
+  generateGlassesMode: true,
 }
 
 const KEY = 't3g2.settings'
@@ -217,6 +223,8 @@ export function normalizeSettings(raw: unknown): NewThreadSettings {
     quickReplies: normalizeQuickReplies(o.quickReplies),
     dashboardActions: typeof o.dashboardActions === 'boolean' ? o.dashboardActions : true,
     perModelLimits: typeof o.perModelLimits === 'boolean' ? o.perModelLimits : true,
+    generateMachine: text(o.generateMachine, ''),
+    generateGlassesMode: typeof o.generateGlassesMode === 'boolean' ? o.generateGlassesMode : true,
   }
 }
 

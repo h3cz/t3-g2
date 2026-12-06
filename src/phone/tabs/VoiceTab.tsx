@@ -8,7 +8,8 @@ import type { Fleet, FleetState } from '../../fleet'
 import { DEFAULT_QUICK_REPLIES, DEFAULT_SETTINGS, MAX_QUICK_REPLIES, MAX_QUICK_REPLY, REPLY_FIT, RUNTIME_MODES, type RuntimeMode } from '../../settings'
 import { modelOffered, projectOn, SCRATCH } from '../../t3/launch'
 import type { ServerConfig } from '../../t3/serverConfig'
-import { Row, Section } from '../ui'
+import { pickGenerateMachine } from '../../glasses/generate'
+import { Row, Section, ToggleRow } from '../ui'
 
 /** The canned replies offered in the thread menu on the glasses. Saved a moment after you stop typing. */
 function QuickReplies({ fleet, saved }: { fleet: Fleet; saved: string[] }) {
@@ -129,6 +130,29 @@ export function VoiceTab({ fleet, state }: { fleet: Fleet; state: FleetState }) 
             <Select value={s.runtimeMode} options={RUNTIME_MODES} onValueChange={runtimeMode => void fleet.updateSettings({ runtimeMode: runtimeMode as RuntimeMode })} />
           </Row>
           {readOnly && <div className="bg-surface px-4 py-3 text-[13px] text-negative">This machine is paired read-only, so the glasses can watch but not send. Pair it again with operate access.</div>}
+        </Section>
+      )}
+
+      {state.machines.length > 0 && (
+        <Section
+          label="Generate picture"
+          note="From the glasses menu (on the thread list or a picture), say what to draw. A Codex thread makes it with its image tool, saves it under the project's generated/ folder, and the glasses open it."
+        >
+          {multi && (
+            <Row label="Machine" hint={`Auto uses ${state.machines.find(m => m.id === pickGenerateMachine(state.machines, '', machine?.id ?? null))?.label ?? 'the default machine'} (it prefers the NAS).`}>
+              <Select
+                value={state.machines.some(m => m.id === s.generateMachine) ? s.generateMachine : ''}
+                options={[{ value: '', label: 'Auto' }, ...state.machines.map(m => ({ value: m.id, label: m.label }))]}
+                onValueChange={generateMachine => void fleet.updateSettings({ generateMachine })}
+              />
+            </Row>
+          )}
+          <ToggleRow
+            label="Glasses mode"
+            hint="Asks for a black background, thick bright lines, a wide 2:1 picture and high contrast, so it reads on the glasses."
+            checked={s.generateGlassesMode}
+            onChange={generateGlassesMode => void fleet.updateSettings({ generateGlassesMode })}
+          />
         </Section>
       )}
     </>
