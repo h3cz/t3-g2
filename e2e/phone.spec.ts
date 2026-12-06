@@ -43,3 +43,21 @@ test('the demo from the phone fills the threads, and every tab opens', async ({ 
   await glasses.expectText('body', 'Migrate billing to v2 API')
   await glasses.expectText('head', 'need you')
 })
+
+plain('About & licences shows the MIT licence and NOTICE shipped in the package', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.getByText('Built on open-source T3 Code G2 (MIT)')).toBeVisible()
+  const licences = page.getByRole('button', { name: 'Licences' })
+  await expect(licences).toHaveAttribute('aria-expanded', 'false')
+  await licences.click()
+  const text = page.getByLabel('Licence text')
+  // Read from the built package's LICENSE.txt (public/ is copied into dist/), not the short fallback.
+  await expect(text).toContainText('Permission is hereby granted, free of charge')
+  await expect(text).toContainText('Copyright (c) 2026 Raj Sharma')
+  await expect(text).toContainText('github.com/xrehpicx/t3-g2')
+  await licences.click()
+  await expect(text).toHaveCount(0)
+  const served = await page.request.get('/LICENSE.txt')
+  expect(served.ok()).toBe(true)
+  expect(await served.text()).toContain('MIT License')
+})

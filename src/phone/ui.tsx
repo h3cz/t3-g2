@@ -12,6 +12,39 @@ import type { PinnedThread } from '../t3/types'
 /** Built at run time: the bundle must hold no literal URL the store's network-whitelist scan could flag. */
 export const REPO_URL = ['https', 'github.com/xrehpicx/t3-g2'].join(':' + '//')
 
+/** Where the licence text ships: public/LICENSE.txt, copied next to index.html in the package. */
+export const LICENCE_PATH = `${import.meta.env.BASE_URL}LICENSE.txt`
+
+/**
+ * About & licences: the app is built on open-source T3 Code G2 (MIT). "Licences" shows the full text
+ * shipped in the package (the MIT licence and NOTICE), read from the package itself.
+ */
+export function AboutLicences() {
+  const [open, setOpen] = useState(false)
+  const [text, setText] = useState<string | null>(null)
+  useEffect(() => {
+    if (!open || text !== null) return
+    let live = true
+    fetch(LICENCE_PATH)
+      .then(r => (r.ok ? r.text() : Promise.reject(new Error(String(r.status)))))
+      .then(t => live && setText(t), () => live && setText('MIT License. Copyright (c) 2026 Raj Sharma. The full text is in LICENSE.txt in the app package.'))
+    return () => { live = false }
+  }, [open, text])
+  return (
+    <div className="mt-4">
+      <p className="m-0">
+        <span className="text-text">About & licences:</span> Built on open-source T3 Code G2 (MIT) ·{' '}
+        <button type="button" aria-expanded={open} onClick={() => setOpen(o => !o)} className="text-text underline cursor-pointer">Licences</button>
+      </p>
+      {open && (
+        <pre aria-label="Licence text" className="mt-2 max-h-[50vh] overflow-auto whitespace-pre-wrap break-words bg-surface p-3 text-[12px] leading-snug text-text">
+          {text ?? 'Loading…'}
+        </pre>
+      )}
+    </div>
+  )
+}
+
 /** A square switch: the toolkit's is rounded, and this app has no rounded corners. */
 export function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (on: boolean) => void; label?: string }) {
   return (
