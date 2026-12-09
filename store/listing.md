@@ -39,7 +39,7 @@ T3 Code G2 shows your T3 Code threads live: which agents are working, what each 
 - Images from agents shown full screen on the glasses, with zoom and pan
 - Start a new thread by voice with the defaults you set on your phone
 - Several machines at once; hands-free recording; cancel a voice message before it sends
-- Six phone tabs, swipe between them: Threads, Pages, Display, Alerts, Voice, Machines
+- Six phone tabs: Threads, Pages, Display (seven themes; Follow T3), Alerts, Voice, Machines
 
 T3 Code G2 connects only to T3 Code servers you run yourself (T3 Code is free and open source). Pair it the same way as T3's mobile app: run `t3 auth pairing create` and enter the code. It has no servers, accounts or analytics of its own.
 
@@ -77,6 +77,10 @@ Pick a phone theme: Even (matches your glasses), T3 Code, T3 Chat, Grove, Ocean,
 ## Release notes (0.1.39)
 
 Theme fixes: switch thumbs are visible in every dark theme, error text meets contrast standards, theme labels are no longer dimmed, no flash on startup, Follow T3 now tracks server appearance changes and the system appearance correctly.
+
+## Release notes (0.1.40)
+
+Even theme now matches the Even app's dark look: neutral charcoal tones, natural rounded corners. Follow T3 now shows a note when your server has no theme set.
 
 ## Reviewer notes
 
