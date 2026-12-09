@@ -9,8 +9,8 @@
 Remotes, as used here:
 
 ```sh
-git remote add fork https://github.com/h3cz/t3-g2.git   # this fork: push here
-git remote add origin https://github.com/xrehpicx/t3-g2 # upstream: fetch only
+git remote add upstream https://github.com/xrehpicx/t3-g2  # upstream: fetch only
+git remote add origin https://github.com/h3cz/t3-g2.git    # this fork: push here
 ```
 
 ## Setup

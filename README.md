@@ -1,6 +1,6 @@
-# T3 Code G2
+# G2 for T3 Code
 
-> Fork of [xrehpicx/t3-g2](https://github.com/xrehpicx/t3-g2) by Raj Sharma (MIT). Includes upstream PRs #3, #4 by Aaron Storrer and #5; picker idea from Kelvin Jardin's #2. Changes are offered upstream first.
+> Fork of [xrehpicx/t3-g2](https://github.com/xrehpicx/t3-g2) by Raj Sharma (MIT). Includes [xrehpicx/t3-g2#3](https://github.com/xrehpicx/t3-g2/pull/3) and [xrehpicx/t3-g2#4](https://github.com/xrehpicx/t3-g2/pull/4) by Aaron Storrer and [xrehpicx/t3-g2#5](https://github.com/xrehpicx/t3-g2/pull/5); picker idea from [xrehpicx/t3-g2#2](https://github.com/xrehpicx/t3-g2/pull/2) by Kelvin Jardin. Changes are offered upstream first.
 
 Your pinned [T3 Code](https://github.com/pingdotgg/t3code) threads on Even Realities G2 glasses: what each agent is doing right now, its replies as they stream in, and push-to-talk voice messages that steer it. Start new threads by voice too.
 
@@ -35,14 +35,14 @@ The glasses have pages. Tap, then hold, to open the menu and switch; double tap 
 - **Messages from other agents** show as a single line: `▷ sending thread: message`.
 - **Pictures and HTML from agents**: an image attached to a reply, or a markdown image (`![alt](/path/on/the/machine.png)` or a `data:image/...` URI), shows as a `▣ image: name` line. Tap while it is on screen (or pick **View newest image** in the menu) to see it full screen: it is downloaded only then, only from the paired server, scaled and drawn in up to four image containers, in a way that suits what it is: a diagram or a light screenshot is inverted so lines and text glow on black (a transparent picture gets the right sheet behind it, and thin strokes are thickened before a big shrink), line art gets four clean greys, and a photo is dithered to the glasses' 16 greys. The header says how it was drawn; if the guess is wrong, the menu (tap, then hold) offers Auto, Diagram, Screenshot, Photo and Invert. Swipe for the thread's other pictures, double tap to go back. Tap to zoom in (2x, on the whole screen, without a new download); zoomed, a tap moves between Zoom, Pan across and Pan down, and a swipe zooms (down in, up out; out past 2x is the whole picture again) or pans half a screen. Marks drawn in the corner or on the edges say which mode is on and which ways there is more to see. **Regions** in the menu splits the picture into its readable blocks (paragraphs, panels; a photo into overlapping windows), and a swipe goes from one to the next. Double tap goes back to the whole picture, and again to the thread. The last picture is kept, so reopening it is instant. An HTML attachment opens as a text outline (title, headings, paragraphs, lists, tables); a page with no readable text says `HTML embed — open on phone`. A markdown image on another site is listed but never fetched.
 - **Voice**: hold the touchpad, speak, release to send. The message steers the running turn if there is one. Empty, too-short or silent recordings are never sent. After you release there is a short wait (3 seconds by default, set on the phone, or none): the bottom line counts down, a swipe sends straight away, and tap, then hold cancels it (so does **Cancel voice send** in the menu). The tap stops the countdown, so the message waits until you swipe to send or hold to cancel; with neither for a minute it is discarded. A queued message keeps its original destination: a reply goes to the thread you recorded it in, and a new thread or page starts on the machine and project chosen when you recorded it, even if you open another thread or change those settings while it waits. If its page was removed or its machine unpaired by then, the message is discarded; if its thread was deleted, the send fails and says so. Tap, then hold, opens the glasses menu: **Record hands-free** keeps recording after you let go (tap sends, double tap pauses). A double tap mid-recording (for example to dismiss a notification) pauses it: hold to continue, tap to send, swipe to discard.
-- **Snap & Ask**: in a thread or on **+ New thread**, pick **Snap & Ask** from the glasses menu. The glasses have no camera: the Even app opens your **phone's** camera, and the glasses (and the phone page) say so. Press the shutter and confirm the photo on the phone; the glasses then show "Photo ready": tap to record your question (it records hands-free: tap again sends), or double tap to drop the photo. The photo (shrunk on the phone to 1600 px, JPEG) and the voice go together in one message, with the same wait and cancel as a voice message (the status shows 📷 photo + voice). Cancelling, discarding, silence or leaving the thread drops the photo; it only ever goes to the machine and pairing it was taken for, so changing the default machine, unpairing or re-pairing meanwhile discards it. If the camera returns nothing (backed out, or the simulator), the glasses say "Photo cancelled on phone. Nothing sent." While the camera is open the glasses ignore everything but a double tap, which gives up, so nothing else is recorded or sent. After two minutes, or when the app exits, the glasses stop waiting; a photo confirmed after those two minutes is still offered ("Photo arrived late"), checked again against where it was taken. Uploads refuse redirects; inside the Even app the native fetch's redirect handling cannot be verified from the web page, so the app fails closed on any redirected, opaque or off-origin response it can see.
+- **Snap & Ask** _(personal builds only)_: in a thread or on **+ New thread**, pick **Snap & Ask** from the glasses menu. The glasses have no camera: the Even app opens your **phone's** camera, and the glasses (and the phone page) say so. Press the shutter and confirm the photo on the phone; the glasses then show "Photo ready": tap to record your question (it records hands-free: tap again sends), or double tap to drop the photo. The photo (shrunk on the phone to 1600 px, JPEG) and the voice go together in one message, with the same wait and cancel as a voice message (the status shows 📷 photo + voice). Cancelling, discarding, silence or leaving the thread drops the photo; it only ever goes to the machine and pairing it was taken for, so changing the default machine, unpairing or re-pairing meanwhile discards it. If the camera returns nothing (backed out, or the simulator), the glasses say "Photo cancelled on phone. Nothing sent." While the camera is open the glasses ignore everything but a double tap, which gives up, so nothing else is recorded or sent. After two minutes, or when the app exits, the glasses stop waiting; a photo confirmed after those two minutes is still offered ("Photo arrived late"), checked again against where it was taken. Uploads refuse redirects; inside the Even app the native fetch's redirect handling cannot be verified from the web page, so the app fails closed on any redirected, opaque or off-origin response it can see.
 
 | Gesture | List | Thread | Dashboard | Usage | Tasks | Your pages |
 |---|---|---|---|---|---|---|
 | Swipe | move | scroll history | pick a "needs you" line | pick a provider or account | pick a task | scroll |
 | Tap | open | answer a question, open the picture on screen, or jump to latest | twice: allow; a question opens | open a provider; twice on an account: use a reset credit | twice: run now | |
 | Hold, release | jump to top | record, send | | | | record a change, send |
-| Tap, then hold (menu) | pages, new page | hands-free, Snap & Ask, cancel send, view newest image, quick replies | allow, deny, pages | pages, refresh, back | pause or resume, pages | update now, hands-free, pages |
+| Tap, then hold (menu) | pages, new page | hands-free, Snap & Ask (personal), cancel send, view newest image, quick replies | allow, deny, pages | pages, refresh, back | pause or resume, pages | update now, hands-free, pages |
 | Double tap | first page, then exit | back | first page | back to overview, then first page | first page | first page |
 
 ## On the phone
@@ -51,7 +51,7 @@ The app's page in the Even Realities app holds everything the glasses don't, in 
 
 | Threads | Pages | Display | Alerts | Voice | Machines |
 |---|---|---|---|---|---|
-| Pinned and other chats; tap one to open it on the glasses | Turn pages on or off, pick the page to open on, make pages from a description, set how each updates | Density, the clock, what the list shows beside each title, and whether per-model limits (like Fable) show on Usage | What to be alerted about, the limit warning level, the daily budget | Time to cancel a voice message, quick replies, voice instructions, defaults for new threads | Paired machines, connection test, pairing |
+| Pinned and other chats; tap one to open it on the glasses | Turn pages on or off, pick the page to open on, make pages from a description, set how each updates | Density, the clock, what the list shows beside each title, whether per-model limits (like Fable) show on Usage, and phone theme (seven themes with light and dark variants, or Follow T3) | What to be alerted about, the limit warning level, the daily budget | Time to cancel a voice message, quick replies, voice instructions, defaults for new threads | Paired machines, connection test, pairing |
 
 | Pages | Alerts | Voice |
 |---|---|---|
@@ -71,7 +71,7 @@ The app's page in the Even Realities app holds everything the glasses don't, in 
    t3 auth pairing create --scope orchestration:read --scope orchestration:operate --scope filesystem:read --scope diagnostics:read --scope providers:manage
    ```
    Leave out `orchestration:operate` for a watch-only pairing (no sending, answering, task control). `filesystem:read` lets the glasses show pictures and HTML an agent saved as a file and linked in a reply (`![chart](C:\path\chart.png)`); without it only attached pictures open. `diagnostics:read` adds spend and tokens to the Usage page; `providers:manage` lets you spend reset credits from the glasses. These three are optional.
-3. Open T3 Code G2 in the Even Realities app, enter the address and code. Pair more machines the same way; their pinned threads are merged.
+3. Open G2 for T3 Code in the Even Realities app, enter the address and code. Pair more machines the same way; their pinned threads are merged.
 
 Voice messages are transcribed by the agent on the machine running the thread, so that machine needs speech-to-text, for example [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (`brew install whisper-cpp`) with a model in `~/.cache/whisper-models`. The instructions sent with each voice message can be edited on the phone; a note on how many lines of reply fit the screen (fewer when comfortable, more when compact) is added automatically.
 
@@ -87,13 +87,17 @@ npm run pack           # t3-g2.ehpk with the public manifest
 
 Open the simulator at `http://localhost:5173/#demo` for sample data, or `#server=<https origin>&token=<pairing code>` to pair in one step. Those hashes are read only by `npm run dev`. A packed build ignores them.
 
-**Your own machines.** The Even app only lets the app reach origins listed in `app.json`'s network whitelist (exact origins). The committed manifest allows `https://*.ts.net`. To add your own addresses, and have the phone page offer them as "found nearby", list them in `.env.personal.local` (git-ignored):
+### Personal builds
+
+The committed manifest allows `https://*.ts.net` — each user's T3 server has its own Tailscale MagicDNS HTTPS name, so the wildcard covers all self-hosted servers without listing individual hostnames. To add your own addresses, and have the phone page offer them as "found nearby", list them in `.env.personal.local` (git-ignored):
 
 ```sh
 VITE_T3_CANDIDATES=https://my-mac.my-tailnet.ts.net,https://my-server.my-tailnet.ts.net
 ```
 
-and build with `npm run pack:personal`.
+Build with `npm run pack:personal`. Never commit `.env.personal.local` or share a personal package publicly. Personal builds also enable Snap & Ask (voice + photo messages) via the `VITE_FEATURE_SNAP` flag.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for contributor setup, the full CI command reference, and release instructions.
 
 ### Development / CI
 
@@ -137,6 +141,12 @@ tools/calibrate.html   measures the firmware font's glyph widths in the simulato
 ## Privacy
 
 See [PRIVACY.md](PRIVACY.md). In short: the app only talks to servers you pair, and audio only goes to your own machine.
+
+## Support
+
+Questions or problems: https://github.com/h3cz/t3-g2/issues
+
+Security vulnerabilities: https://github.com/h3cz/t3-g2/security/advisories/new
 
 ## License
 

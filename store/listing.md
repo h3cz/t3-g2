@@ -1,10 +1,12 @@
-# Even Hub store listing: T3 Code G2
+# Even Hub store listing: G2 for T3 Code
 
-**Name** (matches `app.json` and the portal exactly): t3code
+**Name** (1–20 characters, matches `app.json` and the portal exactly): G2 for T3 Code
+
+**Tagline** (1–50 characters): Your T3 Code agents, live on your glasses
 
 **Category:** Productivity
 
-**Tags (max 5):** coding, agents, developer, voice, T3 Code
+**Tags (max 5):** coding, agents, developer, voice, ai
 
 **Cover image (576×288):** `store/screenshots/2-live-thread.png`
 
@@ -25,42 +27,53 @@
 
 ## About (≤ 2000 characters)
 
+G2 for T3 Code connects only to T3 Code servers you run on your own network. T3 Code is free and open source (github.com/pingdotgg/t3code). Your server must be reachable over Tailscale HTTPS from your phone:
+
+```
+t3 serve --tailscale-serve
+```
+
+Then pair from the app: Machines → enter the https://\<machine\>.\<tailnet\>.ts.net address and a code from `t3 auth pairing create`.
+
+No server? Tap "Try the demo" on the first screen.
+
+An independent, open-source client for T3 Code; not made by or affiliated with T3 Tools or Even Realities.
+
+---
+
 Keep your coding agents moving from your glasses.
 
-T3 Code G2 shows your T3 Code threads live: which agents are working, what each is doing right now, and replies as they stream in. Hold the touchpad to send a voice message that steers the running agent; the agent transcribes your audio on your own machine.
+See your T3 Code threads live: which agents are working, what each is doing right now, and replies as they stream in. Hold the touchpad to send a voice message; the agent transcribes it on your own machine.
 
-- Pages you choose and switch from the glasses menu: Pinned, Chats, a Dashboard, Usage, Scheduled tasks
-- Usage across all your Claude and Codex accounts, even behind a proxy: how many are free, which resets first, what is left, per-account limits, reset credits
-- Dashboard: what needs you (allow or deny an approval from there), what is running, machines, spend, limits
-- Your own pages: tell a thread what to show and it builds the page, charts too, and keeps it fresh
-- Short alerts when a thread needs you, finishes or fails, or a limit runs low; a daily spend budget. All optional
-- Answer questions and approvals by tapping or speaking; quick replies from the menu — smart suggestions from the agent's last message, your own replies, or both
-- Snap & Ask: take a photo with your phone's camera and record your question; they go together to your agent
-- Images from agents shown full screen on the glasses, with zoom and pan
-- Start a new thread by voice with the defaults you set on your phone
+- Pages: Pinned, Chats, Dashboard, Usage, Scheduled tasks
+- Dashboard: what needs you (allow or deny an approval), running agents, machines, spend, limits
+- Usage: Claude and Codex accounts — free/reset status, per-account limits, reset credits
+- Your own pages: tell a thread what to show; it builds the page and keeps it fresh
+- Alerts when a thread needs you, finishes or fails, or a limit runs low; daily spend budget
+- Answer questions and approvals by tapping or speaking; quick replies from the menu
+- Images from agents, full-screen with zoom and pan
+- Seven phone themes (Even, T3 Code, T3 Chat, Grove, Ocean, Ember, Iris) with light/dark and Follow T3
 - Several machines at once; hands-free recording; cancel a voice message before it sends
-- Six phone tabs: Threads, Pages, Display (seven themes; Follow T3), Alerts, Voice, Machines
-
-T3 Code G2 connects only to T3 Code servers you run yourself (T3 Code is free and open source). Pair it the same way as T3's mobile app: run `t3 auth pairing create` and enter the code. It has no servers, accounts or analytics of its own.
-
-No server yet? Tap on the first screen to try the demo.
 
 Source: https://github.com/h3cz/t3-g2
-Based on T3 Code G2 by xrehpicx (MIT). An independent client; not affiliated with T3 Tools or Even Realities.
 
 ## Privacy
 
 **Policy:** https://github.com/h3cz/t3-g2/blob/hecz/PRIVACY.md
 
-**Access permissions:** Microphone (voice messages, only while you hold the touchpad), Local network (your own T3 server)
+**Support:** https://github.com/h3cz/t3-g2/issues
 
-**Data collection:** AI technology used. Your messages and voice recordings are sent to your own T3 Code server, where your AI coding agent processes them.
+**Access permissions:**
+- Network: only your own T3 Code server over Tailscale HTTPS (`*.ts.net`)
+- Glasses microphone: voice messages, only while you hold the touchpad or during hands-free recording
+
+**Data collection:** AI technology used. Your messages and voice recordings are sent only to your own T3 Code server, where your AI coding agent processes them.
 
 **Third-party services:** None. The app talks only to T3 Code servers you pair.
 
-## Release notes (first version)
+## Release notes (first public version)
 
-See your pinned T3 Code threads live on your glasses, answer your agents' questions, and talk to them by voice.
+G2 for T3 Code is an open-source Even Hub client for T3 Code (the open-source AI coding agent at github.com/pingdotgg/t3code). See your pinned threads live on your glasses, answer your agents' questions, and send voice messages — transcribed on your own machine. Covers live thread list, dashboard, usage across Claude and Codex accounts, scheduled tasks, agent-built pages, alerts, quick replies, images, and seven phone themes with light and dark variants.
 
 ## Release notes (0.1.36)
 
@@ -68,7 +81,7 @@ Swipe between tabs on the phone (Threads, Pages, Display, Alerts, Voice, Machine
 
 ## Release notes (0.1.37)
 
-New pages prefer a machine labelled NAS or server. Internal cleanup and dependency trim.
+New pages default to the first available machine. Internal cleanup and dependency trim.
 
 ## Release notes (0.1.38)
 
@@ -84,4 +97,6 @@ Even theme now matches the Even app's dark look: neutral charcoal tones, natural
 
 ## Reviewer notes
 
-The app needs a T3 Code server to connect to. To review without one, tap on the first screen ("Tap to try the demo"). The demo has sample threads, including one that is working live, one waiting for approval, and one asking two questions. Everything works with the glasses and ring alone: swipe to move, tap to open or choose, hold to record, double tap to go back. Double tap on the list exits.
+On the first screen, tap starts the demo and double tap exits. To leave the demo: phone > Machines > swipe Demo left > confirm. A real server must be T3 Code reachable over Tailscale at an https://*.ts.net address.
+
+The app's network whitelist allows `*.ts.net` — each user's T3 server has its own Tailscale MagicDNS HTTPS name, so the wildcard covers all self-hosted servers without listing individual hostnames; there is no developer backend at *.ts.net.
