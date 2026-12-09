@@ -99,6 +99,9 @@ export const THEME_DEFS: ThemeDef[] = [
     ),
     // Dark: neutral Even app palette (#232323 bg / #2e2e2e surface / #3e3e3e raised).
     // Accent is light (#eeeeee) with dark text on it, matching the Even app's selection colour.
+    // textDim (#969696) targets bg/surface contrast (5.31:1 / 4.59:1 ≥ 4.5:1 WCAG AA).
+    // Contrast on surfaceLight/surfaceLighter (3.85:1 / 3.62:1) mirrors Even app's own design;
+    // textDim is not used for body text on raised controls.
     dark: mk(
       '#232323', '#2e2e2e', '#3a3a3a', '#3e3e3e',
       '#3e3e3e', '#3a3a3a',
