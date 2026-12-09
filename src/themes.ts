@@ -21,6 +21,8 @@ export interface ThemeTokens {
   borderLight: string
   text: string
   textDim: string
+  /** Alias for textDim — same value, available as a distinct token. */
+  textMuted: string
   textHighlight: string
   accent: string
   accentAlpha: string
@@ -29,6 +31,12 @@ export interface ThemeTokens {
   positiveAlpha: string
   negative: string
   negativeAlpha: string
+  /**
+   * Readable negative colour for use as text (>= 4.5:1 on bg and surface).
+   * Differs from `negative` in light themes (where the vivid negative fails contrast)
+   * and in some dark themes (e.g. T3 Chat dark, Grove dark).
+   */
+  negativeText: string
   accentWarning: string
   overlay: string
 }
@@ -58,16 +66,18 @@ function mk(
   text: string, textDim: string, textHighlight: string,
   accent: string,
   positive: string, negative: string,
+  negativeText: string,
 ): ThemeTokens {
   return {
     bg, surface, surfaceLight, surfaceLighter, border, borderLight,
-    text, textDim, textHighlight, accent,
+    text, textDim, textMuted: textDim, textHighlight, accent,
     accentAlpha: hex2rgba(accent, 0.08),
     inputBg: hex2rgba(accent, 0.08),
     positive,
     positiveAlpha: hex2rgba(positive, 0.15),
     negative,
     negativeAlpha: hex2rgba(negative, 0.15),
+    negativeText,
     accentWarning: '#fef991',
     overlay: 'rgba(0,0,0,0.5)',
   }
@@ -85,6 +95,7 @@ export const THEME_DEFS: ThemeDef[] = [
       '#232323', '#7b7b7b', '#ffffff',
       '#232323',
       '#4bb956', '#ff453a',
+      '#b91c1c',
     ),
     dark: mk(
       '#0c0a07', '#161310', '#1e1a16', '#28221a',
@@ -92,6 +103,7 @@ export const THEME_DEFS: ThemeDef[] = [
       '#f0ebe3', '#8a7f72', '#0c0a07',
       '#ffffff',
       '#26a69a', '#ef5350',
+      '#f87171',
     ),
   },
   {
@@ -105,6 +117,7 @@ export const THEME_DEFS: ThemeDef[] = [
       '#27272a', '#71717b', '#ffffff',
       '#1b4ed8',
       '#4bb956', '#fb2c36',
+      '#b91c1c',
     ),
     dark: mk(
       '#0a0a0a', '#111111', '#171717', '#191919',
@@ -112,6 +125,7 @@ export const THEME_DEFS: ThemeDef[] = [
       '#f5f5f5', '#818181', '#ffffff',
       '#346bf1',
       '#26a69a', '#fb414a',
+      '#f87171',
     ),
   },
   {
@@ -125,6 +139,7 @@ export const THEME_DEFS: ThemeDef[] = [
       '#501854', '#8c4a6e', '#ffffff',
       '#db2777',
       '#4bb956', '#f7086c',
+      '#b91c1c',
     ),
     dark: mk(
       '#1f1a24', '#29232d', '#302a35', '#27242c',
@@ -132,6 +147,7 @@ export const THEME_DEFS: ThemeDef[] = [
       '#f9f8fb', '#e7d0dd', '#fbd0e8',
       '#a3004c',
       '#26a69a', '#9d174d',
+      '#f87171',
     ),
   },
   {
@@ -145,6 +161,7 @@ export const THEME_DEFS: ThemeDef[] = [
       '#241523', '#746c73', '#ffffff',
       '#1b7d50',
       '#4bb956', '#fb2c36',
+      '#b91c1c',
     ),
     dark: mk(
       '#1b2821', '#1b2821', '#222f29', '#415f4f',
@@ -152,6 +169,7 @@ export const THEME_DEFS: ThemeDef[] = [
       '#fffaff', '#919594', '#241523',
       '#69d69a',
       '#26a69a', '#fb414a',
+      '#f87171',
     ),
   },
   {
@@ -165,6 +183,7 @@ export const THEME_DEFS: ThemeDef[] = [
       '#241523', '#746c75', '#ffffff',
       '#2672af',
       '#4bb956', '#fb2c36',
+      '#b91c1c',
     ),
     dark: mk(
       '#17212b', '#17212b', '#1e2a35', '#405567',
@@ -172,6 +191,7 @@ export const THEME_DEFS: ThemeDef[] = [
       '#fffaff', '#8d8f97', '#241523',
       '#70b9ee',
       '#26a69a', '#fb414a',
+      '#f87171',
     ),
   },
   {
@@ -185,6 +205,7 @@ export const THEME_DEFS: ThemeDef[] = [
       '#241523', '#766c74', '#ffffff',
       '#ae552a',
       '#4bb956', '#fb2c36',
+      '#b91c1c',
     ),
     dark: mk(
       '#291e1a', '#291e1a', '#342620', '#664c3f',
@@ -192,6 +213,7 @@ export const THEME_DEFS: ThemeDef[] = [
       '#fffaff', '#968e8f', '#241523',
       '#f09a64',
       '#26a69a', '#fb414a',
+      '#f87171',
     ),
   },
   {
@@ -205,6 +227,7 @@ export const THEME_DEFS: ThemeDef[] = [
       '#241523', '#766c76', '#ffffff',
       '#7253b9',
       '#4bb956', '#fb2c36',
+      '#b91c1c',
     ),
     dark: mk(
       '#1d1929', '#1d1929', '#252032', '#4d4366',
@@ -212,6 +235,7 @@ export const THEME_DEFS: ThemeDef[] = [
       '#fffaff', '#8e8a95', '#241523',
       '#9d7df2',
       '#26a69a', '#fb414a',
+      '#f87171',
     ),
   },
 ]

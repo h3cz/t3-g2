@@ -104,7 +104,12 @@ export class Machine {
       onState: state => {
         this.link = state
         if (state !== 'live') this.firstSnapshot = true
-        if (state === 'live') this.lastLive = Date.now()
+        if (state === 'live') {
+          this.lastLive = Date.now()
+          // Invalidate the config cache on reconnect so Follow T3 picks up any
+          // server-side theme changes that happened while the stream was down.
+          this.configCache = null
+        }
         this.onChange()
       },
       onAuthLost: () => this.onAuthLost(this.id),

@@ -56,7 +56,7 @@ export function Toggle({ checked, onChange, label }: { checked: boolean; onChang
       onClick={() => onChange(!checked)}
       className={`relative h-6 w-10 shrink-0 cursor-pointer transition-colors duration-200 ${checked ? 'bg-accent' : 'bg-surface-lighter'}`}
     >
-      <span className={`absolute top-1 left-1 h-4 w-4 bg-white transition-transform duration-200 ${checked ? 'translate-x-4' : ''}`} />
+      <span className={`absolute top-1 left-1 h-4 w-4 bg-text-highlight transition-transform duration-200 ${checked ? 'translate-x-4' : ''}`} />
     </button>
   )
 }
@@ -150,7 +150,7 @@ export function Diagnostics({ steps }: { steps: DiagStep[] | 'running' }) {
     <ol className="bg-surface px-4 py-3 space-y-2">
       {steps.map(step => (
         <li key={step.name} className="text-[13px]">
-          <span className={step.ok ? 'text-positive' : 'text-negative'}>{step.ok ? 'OK' : 'Failed'}</span>
+          <span className={step.ok ? 'text-positive' : 'text-negative-text'}>{step.ok ? 'OK' : 'Failed'}</span>
           <span className="ml-2">{step.name}</span>
           {step.ms > 0 && <span className="ml-2 text-text-dim tabular-nums">{step.ms} ms</span>}
           <div className="text-text-dim break-words">{step.detail}</div>
@@ -193,7 +193,7 @@ export function PairForm({ fleet, origin, label }: { fleet: Fleet; origin?: stri
         <Input className="flex-1" value={code} onChange={e => setCode(e.target.value)} placeholder="Pairing code" autoCapitalize="off" spellCheck={false} aria-label="Pairing code" />
         <Button type="submit" size="sm" disabled={busy}>{busy ? 'Connecting…' : 'Connect'}</Button>
       </div>
-      {error && <p className="text-[13px] text-negative">{error}</p>}
+      {error && <p className="text-[13px] text-negative-text">{error}</p>}
     </form>
   )
 }

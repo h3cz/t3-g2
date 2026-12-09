@@ -17,7 +17,11 @@ function ThemeSwatch({ themeId, label, accentLight, accentDark, selected, mode, 
   mode: 'light' | 'dark' | 'system'
   onClick: () => void
 }) {
-  const dark = mode === 'dark'
+  // Resolve 'system' to light/dark via the OS preference so the swatch preview is accurate.
+  const resolvedMode = mode === 'system'
+    ? (typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+    : mode
+  const dark = resolvedMode === 'dark'
   const accent = dark ? accentDark : accentLight
   // For "follow-t3" we show a split swatch.
   const isFollow = themeId === 'follow-t3'
@@ -27,11 +31,12 @@ function ThemeSwatch({ themeId, label, accentLight, accentDark, selected, mode, 
       aria-pressed={selected}
       aria-label={`Theme: ${label}`}
       onClick={onClick}
-      className={`flex flex-col items-center gap-1 cursor-pointer p-1 ${selected ? 'opacity-100' : 'opacity-60 hover:opacity-80'}`}
+      className="flex flex-col items-center gap-1 cursor-pointer p-1"
     >
+      {/* Dim the decorative swatch only — labels must stay at full contrast. */}
       <span
         aria-hidden
-        className={`block w-8 h-8 border-2 ${selected ? 'border-accent' : 'border-text-dim'}`}
+        className={`block w-8 h-8 border-2 transition-opacity ${selected ? 'border-accent opacity-100' : 'border-text-dim opacity-50 group-hover:opacity-75'}`}
         style={isFollow
           ? { background: `linear-gradient(135deg, ${accentLight} 50%, ${accentDark} 50%)` }
           : { backgroundColor: accent }}

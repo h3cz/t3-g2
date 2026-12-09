@@ -23,6 +23,8 @@
   --color-positive-alpha: rgba(75, 185, 86, 0.15);
   --color-negative: #ff453a;
   --color-negative-alpha: rgba(255, 69, 58, 0.15);
+  /* Readable negative for text: >= 4.5:1 on bg and surface in every theme. */
+  --color-negative-text: #b91c1c;
   --color-overlay: rgba(0, 0, 0, 0.5);
   --color-input-bg: rgba(35, 35, 35, 0.08);
   --radius-default: 0;
@@ -71,6 +73,7 @@ html, body {
   --color-positive-alpha: rgba(75, 185, 86, 0.15);
   --color-negative: #ff453a;
   --color-negative-alpha: rgba(255, 69, 58, 0.15);
+  --color-negative-text: #b91c1c;
 }
 
 [data-theme="even"][data-theme-mode="dark"],
@@ -92,22 +95,7 @@ html:not([data-theme])[data-theme-mode="dark"] {
   --color-positive-alpha: rgba(38, 166, 154, 0.15);
   --color-negative: #ef5350;
   --color-negative-alpha: rgba(239, 83, 80, 0.15);
-}
-
-/*
- * The even-toolkit Toggle uses hardcoded Even-light SVG fill values:
- *   unchecked track: #E4E4E4 (light gray) · checked track: #232323 (near-black) · knob: white
- * In Even dark those defaults are unreadable (light track + white knob = one white blob).
- * Override via CSS which wins over SVG presentation attributes.
- */
-[data-theme="even"][data-theme-mode="dark"] [role="switch"] svg path:first-child {
-  fill: #8a7f72 !important; /* unchecked: muted warm-gray track */
-}
-[data-theme="even"][data-theme-mode="dark"] [role="switch"][aria-checked="true"] svg path:first-child {
-  fill: #f0ebe3 !important; /* checked: bright text-color track */
-}
-[data-theme="even"][data-theme-mode="dark"] [role="switch"] svg path:last-child {
-  fill: #0c0a07 !important; /* knob: near-black, contrasts with both track states */
+  --color-negative-text: #f87171;
 }
 
 /* T3 Code ------------------------------------------------------------------ */
@@ -129,6 +117,7 @@ html:not([data-theme])[data-theme-mode="dark"] {
   --color-positive-alpha: rgba(75, 185, 86, 0.15);
   --color-negative: #fb2c36;
   --color-negative-alpha: rgba(251, 44, 54, 0.15);
+  --color-negative-text: #b91c1c;
 }
 
 [data-theme="t3-code"][data-theme-mode="dark"] {
@@ -149,6 +138,7 @@ html:not([data-theme])[data-theme-mode="dark"] {
   --color-positive-alpha: rgba(38, 166, 154, 0.15);
   --color-negative: #fb414a;
   --color-negative-alpha: rgba(251, 65, 74, 0.15);
+  --color-negative-text: #f87171;
 }
 
 /* T3 Chat ------------------------------------------------------------------ */
@@ -170,6 +160,7 @@ html:not([data-theme])[data-theme-mode="dark"] {
   --color-positive-alpha: rgba(75, 185, 86, 0.15);
   --color-negative: #f7086c;
   --color-negative-alpha: rgba(247, 8, 108, 0.15);
+  --color-negative-text: #b91c1c;
 }
 
 [data-theme="t3-chat"][data-theme-mode="dark"] {
@@ -190,6 +181,7 @@ html:not([data-theme])[data-theme-mode="dark"] {
   --color-positive-alpha: rgba(38, 166, 154, 0.15);
   --color-negative: #9d174d;
   --color-negative-alpha: rgba(157, 23, 77, 0.15);
+  --color-negative-text: #f87171;
 }
 
 /* Grove -------------------------------------------------------------------- */
@@ -211,6 +203,7 @@ html:not([data-theme])[data-theme-mode="dark"] {
   --color-positive-alpha: rgba(75, 185, 86, 0.15);
   --color-negative: #fb2c36;
   --color-negative-alpha: rgba(251, 44, 54, 0.15);
+  --color-negative-text: #b91c1c;
 }
 
 [data-theme="grove"][data-theme-mode="dark"] {
@@ -231,6 +224,7 @@ html:not([data-theme])[data-theme-mode="dark"] {
   --color-positive-alpha: rgba(38, 166, 154, 0.15);
   --color-negative: #fb414a;
   --color-negative-alpha: rgba(251, 65, 74, 0.15);
+  --color-negative-text: #f87171;
 }
 
 /* Ocean -------------------------------------------------------------------- */
@@ -252,6 +246,7 @@ html:not([data-theme])[data-theme-mode="dark"] {
   --color-positive-alpha: rgba(75, 185, 86, 0.15);
   --color-negative: #fb2c36;
   --color-negative-alpha: rgba(251, 44, 54, 0.15);
+  --color-negative-text: #b91c1c;
 }
 
 [data-theme="ocean"][data-theme-mode="dark"] {
@@ -272,6 +267,7 @@ html:not([data-theme])[data-theme-mode="dark"] {
   --color-positive-alpha: rgba(38, 166, 154, 0.15);
   --color-negative: #fb414a;
   --color-negative-alpha: rgba(251, 65, 74, 0.15);
+  --color-negative-text: #f87171;
 }
 
 /* Ember -------------------------------------------------------------------- */
@@ -293,6 +289,7 @@ html:not([data-theme])[data-theme-mode="dark"] {
   --color-positive-alpha: rgba(75, 185, 86, 0.15);
   --color-negative: #fb2c36;
   --color-negative-alpha: rgba(251, 44, 54, 0.15);
+  --color-negative-text: #b91c1c;
 }
 
 [data-theme="ember"][data-theme-mode="dark"] {
@@ -313,6 +310,7 @@ html:not([data-theme])[data-theme-mode="dark"] {
   --color-positive-alpha: rgba(38, 166, 154, 0.15);
   --color-negative: #fb414a;
   --color-negative-alpha: rgba(251, 65, 74, 0.15);
+  --color-negative-text: #f87171;
 }
 
 /* Iris --------------------------------------------------------------------- */
@@ -334,6 +332,7 @@ html:not([data-theme])[data-theme-mode="dark"] {
   --color-positive-alpha: rgba(75, 185, 86, 0.15);
   --color-negative: #fb2c36;
   --color-negative-alpha: rgba(251, 44, 54, 0.15);
+  --color-negative-text: #b91c1c;
 }
 
 [data-theme="iris"][data-theme-mode="dark"] {
@@ -354,4 +353,5 @@ html:not([data-theme])[data-theme-mode="dark"] {
   --color-positive-alpha: rgba(38, 166, 154, 0.15);
   --color-negative: #fb414a;
   --color-negative-alpha: rgba(251, 65, 74, 0.15);
+  --color-negative-text: #f87171;
 }

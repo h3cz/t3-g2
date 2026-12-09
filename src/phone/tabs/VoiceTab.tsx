@@ -139,7 +139,7 @@ export function VoiceTab({ fleet, state }: { fleet: Fleet; state: FleetState }) 
           <Row label="Permissions">
             <Select value={s.runtimeMode} options={RUNTIME_MODES} onValueChange={runtimeMode => void fleet.updateSettings({ runtimeMode: runtimeMode as RuntimeMode })} />
           </Row>
-          {readOnly && <div className="bg-surface px-4 py-3 text-[13px] text-negative">This machine is paired read-only, so the glasses can watch but not send. Pair it again with operate access.</div>}
+          {readOnly && <div className="bg-surface px-4 py-3 text-[13px] text-negative-text">This machine is paired read-only, so the glasses can watch but not send. Pair it again with operate access.</div>}
         </Section>
       )}
 

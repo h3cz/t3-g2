@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { StatusDot } from 'even-toolkit/web/status-dot'
 import type { Fleet, FleetState } from '../fleet'
-import { getThemeDef, resolveServerThemeId } from '../themes'
+import { getThemeDef } from '../themes'
 import { AlertsTab } from './tabs/AlertsTab'
 import { DisplayTab } from './tabs/DisplayTab'
 import { MachinesTab } from './tabs/MachinesTab'
@@ -10,31 +10,9 @@ import { ThreadsTab } from './tabs/ThreadsTab'
 import { VoiceTab } from './tabs/VoiceTab'
 import { AboutLicences, REPO_URL, useScrollFocusedIntoView, type Toast } from './ui'
 import { useSwipeTabs } from './swipe'
+import { resolveTheme, resolveMode } from './themeResolve'
 
-export { REPO_URL }
-
-/** Resolve the effective theme id, handling 'follow-t3' by falling back to serverTheme. */
-function resolveTheme(settings: FleetState['settings'], serverTheme: FleetState['serverTheme']): string {
-  if (settings.theme === 'follow-t3') {
-    return resolveServerThemeId(serverTheme?.theme ?? '')
-  }
-  return settings.theme
-}
-
-/** Resolve appearance → 'light' | 'dark', using system media query for 'system'. */
-function resolveMode(appearance: FleetState['settings']['appearance'], serverTheme: FleetState['serverTheme'], rawTheme: string): 'light' | 'dark' {
-  const mode = appearance
-  // When the user picks "Follow T3" + "System", honour the server's configured appearance
-  // before falling back to the OS preference.
-  if (mode === 'system' && rawTheme === 'follow-t3' && serverTheme?.appearance) {
-    return serverTheme.appearance === 'dark' ? 'dark' : 'light'
-  }
-  if (mode === 'system') {
-    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
-  }
-  if (mode === 'dark') return 'dark'
-  return 'light'
-}
+export { REPO_URL, resolveMode }
 
 /** Apply data-theme / data-theme-mode to <html> and update meta[name=theme-color]. */
 function applyTheme(settings: FleetState['settings'], serverTheme: FleetState['serverTheme']) {
@@ -77,14 +55,17 @@ export function App({ fleet }: { fleet: Fleet }) {
   useScrollFocusedIntoView()
 
   // Apply theme tokens to <html> whenever settings or serverTheme change, and on OS dark-mode changes.
+  // During 'loading' we keep the bootstrap attrs set by applyInitialTheme() in main.ts so there is
+  // no flash between the saved theme and the React-driven one.
   useEffect(() => {
+    if (state.phase === 'loading') return
     applyTheme(state.settings, state.serverTheme)
     if (state.settings.appearance !== 'system') return
     const mq = window.matchMedia('(prefers-color-scheme: dark)')
     const handler = () => applyTheme(state.settings, state.serverTheme)
     mq.addEventListener('change', handler)
     return () => mq.removeEventListener('change', handler)
-  }, [state.settings.theme, state.settings.appearance, state.serverTheme])
+  }, [state.phase, state.settings.theme, state.settings.appearance, state.serverTheme])
 
   const paired = state.machines.length > 0
   const [saved, setSaved] = useState<TabId>(readTab)
@@ -152,7 +133,7 @@ export function App({ fleet }: { fleet: Fleet }) {
           <div role="status" className={`fixed inset-x-3 bottom-4 z-50 mx-auto max-w-xl px-4 py-3 text-[15px] shadow-lg ${toast.ok ? 'bg-accent text-text-highlight' : 'bg-negative text-text-highlight'}`}>{toast.text}</div>
         )}
         {prompt && <p role="status" data-testid="phone-prompt" className="mt-4 bg-accent px-4 py-3 text-[15px] text-text-highlight">{prompt}</p>}
-        {state.notice && <p className="mt-4 bg-negative-alpha px-4 py-3 text-[13px] text-negative">{state.notice}</p>}
+        {state.notice && <p className="mt-4 bg-negative-alpha px-4 py-3 text-[13px] text-negative-text">{state.notice}</p>}
 
         {tab === 'threads' && <ThreadsTab fleet={fleet} state={state} onToast={setToast} />}
         {tab === 'pages' && <PagesTab fleet={fleet} state={state} onToast={setToast} />}

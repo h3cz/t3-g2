@@ -321,14 +321,30 @@ export class Fleet {
     this.flush ??= setTimeout(run, 150)
   }
 
-  /** Fetches the server-wide default theme from the first live machine (once per live machine). */
+  /**
+   * Fetches the server-wide default theme from the first live non-demo machine.
+   * Clears serverTheme when no live non-demo machine is available.
+   * Validates post-await that the machine is still live before applying the result.
+   */
   private serverThemeFetching = new Set<string>()
   private async refreshServerTheme() {
-    const live = [...this.machines.values()].find(m => m.link === 'live')
-    if (!live || this.serverThemeFetching.has(live.id)) return
+    const live = [...this.machines.values()].find(m => m.link === 'live' && m.id !== DEMO_ID)
+    if (!live) {
+      // No live non-demo machine → clear any stale serverTheme.
+      if (this.state.serverTheme !== null) {
+        this.state = { ...this.state, serverTheme: null }
+        for (const listener of this.listeners) listener(this.state)
+      }
+      return
+    }
+    if (this.serverThemeFetching.has(live.id)) return
     this.serverThemeFetching.add(live.id)
+    const fetchingId = live.id
     try {
       const cfg = await live.config()
+      // Re-validate: the machine must still exist and still be live.
+      const current = this.machines.get(fetchingId)
+      if (!current || current.link !== 'live') return
       const next = { theme: cfg.defaultTheme, appearance: cfg.defaultAppearance }
       const cur = this.state.serverTheme
       if (cur?.theme !== next.theme || cur?.appearance !== next.appearance) {
@@ -336,7 +352,7 @@ export class Fleet {
         for (const listener of this.listeners) listener(this.state)
       }
     } catch { /* silent — Follow T3 falls back to 'even' */ } finally {
-      this.serverThemeFetching.delete(live.id)
+      this.serverThemeFetching.delete(fetchingId)
     }
   }
 }

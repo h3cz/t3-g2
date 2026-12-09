@@ -122,6 +122,32 @@ describe('APPEARANCES options', () => {
   })
 })
 
+describe('textMuted token is defined', () => {
+  it('every theme has a valid hex textMuted in both light + dark', () => {
+    for (const theme of THEME_DEFS) {
+      expect(theme.light.textMuted).toMatch(/^#[0-9a-f]{6}$/i)
+      expect(theme.dark.textMuted).toMatch(/^#[0-9a-f]{6}$/i)
+    }
+  })
+})
+
+describe('negativeText >= 4.5:1 on bg and surface for every theme (WCAG AA)', () => {
+  for (const theme of THEME_DEFS) {
+    it(`${theme.id} light: negativeText on bg`, () => {
+      expect(contrastRatio(theme.light.negativeText, theme.light.bg)).toBeGreaterThanOrEqual(4.5)
+    })
+    it(`${theme.id} light: negativeText on surface`, () => {
+      expect(contrastRatio(theme.light.negativeText, theme.light.surface)).toBeGreaterThanOrEqual(4.5)
+    })
+    it(`${theme.id} dark: negativeText on bg`, () => {
+      expect(contrastRatio(theme.dark.negativeText, theme.dark.bg)).toBeGreaterThanOrEqual(4.5)
+    })
+    it(`${theme.id} dark: negativeText on surface`, () => {
+      expect(contrastRatio(theme.dark.negativeText, theme.dark.surface)).toBeGreaterThanOrEqual(4.5)
+    })
+  }
+})
+
 describe('contrastRatio', () => {
   it('black on white is ~21:1', () => {
     expect(contrastRatio('#000000', '#ffffff')).toBeCloseTo(21, 0)
