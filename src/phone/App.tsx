@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { StatusDot } from 'even-toolkit/web/status-dot'
 import type { Fleet, FleetState } from '../fleet'
 import { AlertsTab } from './tabs/AlertsTab'
@@ -7,7 +7,8 @@ import { MachinesTab } from './tabs/MachinesTab'
 import { PagesTab } from './tabs/PagesTab'
 import { ThreadsTab } from './tabs/ThreadsTab'
 import { VoiceTab } from './tabs/VoiceTab'
-import { REPO_URL, useScrollFocusedIntoView, type Toast } from './ui'
+import { AboutLicences, REPO_URL, useScrollFocusedIntoView, type Toast } from './ui'
+import { useSwipeTabs } from './swipe'
 
 export { REPO_URL }
 
@@ -35,6 +36,7 @@ function useFleet(fleet: Fleet): FleetState {
 
 export function App({ fleet }: { fleet: Fleet }) {
   const state = useFleet(fleet)
+  const prompt = useSyncExternalStore(listener => fleet.subscribePrompt(listener), () => fleet.phonePrompt)
   useScrollFocusedIntoView()
 
   const paired = state.machines.length > 0
@@ -54,6 +56,20 @@ export function App({ fleet }: { fleet: Fleet }) {
     return () => clearTimeout(timer)
   }, [toast])
 
+  // Swipe left/right to navigate tabs
+  const mainRef = useRef<HTMLElement | null>(null)
+  const tabBarRef = useRef<HTMLElement | null>(null)
+  useSwipeTabs(mainRef, (direction) => {
+    const idx = TABS.findIndex(t => t.id === tab)
+    const next = TABS[idx + direction]
+    if (next) choose(next.id)
+  }, paired)
+  // Keep the active tab scrolled into view in the tab bar after each change
+  useEffect(() => {
+    const btn = tabBarRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+    btn?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' })
+  }, [tab])
+
   const live = state.machines.filter(m => m.link === 'live').length
   const status = !paired ? 'Not connected' : live === state.machines.length ? 'Connected' : live ? `${live} of ${state.machines.length} connected` : 'Offline'
 
@@ -68,7 +84,7 @@ export function App({ fleet }: { fleet: Fleet }) {
           </span>
         </header>
         {paired && (
-          <nav role="tablist" aria-label="Settings" className="mt-3 -mx-3 px-3 flex gap-3 overflow-x-auto border-b border-border [scrollbar-width:none]">
+          <nav ref={tabBarRef} role="tablist" aria-label="Settings" className="mt-3 -mx-3 px-3 flex gap-3 overflow-x-auto border-b border-border [scrollbar-width:none]">
             {TABS.map(t => (
               <button
                 key={t.id}
@@ -84,10 +100,11 @@ export function App({ fleet }: { fleet: Fleet }) {
         )}
       </div>
 
-      <main className="px-3">
+      <main ref={mainRef} className="px-3">
         {toast && (
           <div role="status" className={`fixed inset-x-3 bottom-4 z-50 mx-auto max-w-xl px-4 py-3 text-[15px] shadow-lg ${toast.ok ? 'bg-accent text-text-highlight' : 'bg-negative text-text-highlight'}`}>{toast.text}</div>
         )}
+        {prompt && <p role="status" data-testid="phone-prompt" className="mt-4 bg-accent px-4 py-3 text-[15px] text-text-highlight">{prompt}</p>}
         {state.notice && <p className="mt-4 bg-negative-alpha px-4 py-3 text-[13px] text-negative">{state.notice}</p>}
 
         {tab === 'threads' && <ThreadsTab fleet={fleet} state={state} onToast={setToast} />}
@@ -99,8 +116,8 @@ export function App({ fleet }: { fleet: Fleet }) {
 
         {/* Always-present space so the last fields can scroll up above the keyboard, and a way to help. */}
         <footer className="mt-12 pb-[60vh] px-1 text-[13px] text-text-dim">
-          <p className="m-0">Open source. Help make this better:</p>
-          <a href={REPO_URL} target="_blank" rel="noreferrer" className="text-text underline break-all">{REPO_URL.replace(/^\w+:\/\//, '')}</a>
+          <p className="m-0">Source: <a href={REPO_URL} target="_blank" rel="noreferrer" className="text-text underline break-all">{REPO_URL.replace(/^\w+:\/\//, '')}</a></p>
+          <AboutLicences />
         </footer>
       </main>
     </div>

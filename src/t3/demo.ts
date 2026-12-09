@@ -7,10 +7,34 @@ import { Machine, type Glance, type OpenThread } from './machine'
 import type { ServerConfig } from './serverConfig'
 import { fromSnapshot } from './shellStore'
 import type { ThreadMessage, ThreadShell, ThreadStatus } from './types'
+import type { FetchedMedia } from './assets'
+import type { MediaSource } from '../glasses/media'
+import { encodePng } from '../glasses/raster'
 
 export const DEMO_ID = 'demo'
 /** A demo thread that keeps a glasses page, shown as a page in the demo. */
 export const DEMO_PAGE_THREAD = 'p1'
+/** The demo's one picture: a chart attached to a reply, drawn on the phone (nothing is downloaded). */
+const DEMO_CHART_ID = 'demo-ci-chart'
+
+/** A bar chart of a week of CI build minutes, as a grey PNG. */
+export function demoChartPng(): Uint8Array {
+  const w = 480
+  const h = 240
+  const data = new Uint8Array(w * h).fill(24)
+  const minutes = [4, 4.2, 11, 10.6, 11.3, 4.1, 3.9]
+  const fill = (x0: number, y0: number, x1: number, y1: number, v: number) => {
+    for (let y = Math.max(0, y0); y < Math.min(h, y1); y++) data.fill(v, y * w + Math.max(0, x0), y * w + Math.min(w, x1))
+  }
+  fill(20, h - 22, w - 20, h - 20, 160) // axis
+  minutes.forEach((m, i) => {
+    const x = 36 + i * 62
+    const top = h - 22 - Math.round((m / 12) * (h - 50))
+    fill(x, top, x + 40, h - 22, m > 8 ? 255 : 120)
+    for (let y = top; y < h - 22; y += 6) fill(x, y, x + 40, y + 1, m > 8 ? 200 : 90) // texture, so dithering shows
+  })
+  return encodePng({ w, h, data })
+}
 
 const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString()
 const MIN = 60_000
@@ -123,7 +147,10 @@ export class DemoMachine extends Machine {
       shell: thread('d4', 'Why did CI get slow?', 'completed', 'web', 5 * 60 * MIN),
       messages: [
         message('user', 'CI builds went from 4 to 11 minutes this week. Why?', 6 * 60 * MIN),
-        message('assistant', 'The Docker cache key changed on Monday, so every job rebuilds the base image. Restoring the old key brings builds back to about 4 minutes.', 5 * 60 * MIN),
+        {
+          ...message('assistant', 'The Docker cache key changed on Monday, so every job rebuilds the base image. Restoring the old key brings builds back to about 4 minutes. Build times for the week are attached.', 5 * 60 * MIN),
+          attachments: [{ type: 'image', id: DEMO_CHART_ID, name: 'ci-build-times.png', mimeType: 'image/png' }],
+        },
       ],
       steps: [],
     })
@@ -309,11 +336,17 @@ export class DemoMachine extends Machine {
     return { close: () => set.delete(onLive) }
   }
 
+  /** Media in demo mode never touches the network: the one attachment is drawn on the phone. */
+  override async media(_threadId: string, source: MediaSource): Promise<FetchedMedia> {
+    if (source.type === 'attachment' && source.id === DEMO_CHART_ID) return { bytes: demoChartPng(), mimeType: 'image/png' }
+    throw new Error('Not available in demo mode.')
+  }
+
   /** Voice in demo mode: the message shows up, then a reply streams in. Audio is discarded. */
-  override async sendVoice(target: { id: string }) {
+  override async sendVoice(target: { id: string }, _wav?: Uint8Array, _prompt?: string, photo?: unknown) {
     const t = this.threads.get(target.id)
     if (!t) throw new Error('This thread is no longer available.')
-    t.messages = [...t.messages, message('user', '(voice message)')]
+    t.messages = [...t.messages, message('user', photo ? '(photo + voice message)' : '(voice message)')]
     this.touch(t, 'running')
     this.emit(t.shell.id)
     this.reply(t, 'This is demo mode, so your voice message stayed on this device. Pair a T3 machine on your phone to talk to a real agent.')
@@ -349,7 +382,7 @@ export class DemoMachine extends Machine {
     const id = `demo-new-${Date.now()}`
     const t: DemoThread = {
       shell: thread(id, input.title, 'running', input.settings.projectId === 'scratch' ? '' : input.settings.projectId, 0, { activityRunStatus: 'running', activityRunStartedAt: iso(0) }),
-      messages: [message('user', '(voice message)')],
+      messages: [message('user', input.photo ? '(photo + voice message)' : '(voice message)')],
       steps: ['thinking', 'writing reply'],
     }
     this.threads.set(id, t)

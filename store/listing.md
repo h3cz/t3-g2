@@ -34,20 +34,23 @@ T3 Code G2 shows your T3 Code threads live: which agents are working, what each 
 - Dashboard: what needs you (allow or deny an approval from there), what is running, machines, spend, limits
 - Your own pages: tell a thread what to show and it builds the page, charts too, and keeps it fresh
 - Short alerts when a thread needs you, finishes or fails, or a limit runs low; a daily spend budget. All optional
-- Answer questions and approvals by tapping or speaking; quick replies from the menu
+- Answer questions and approvals by tapping or speaking; quick replies from the menu — smart suggestions from the agent's last message, your own replies, or both
+- Snap & Ask: take a photo with your phone's camera and record your question; they go together to your agent
+- Images from agents shown full screen on the glasses, with zoom and pan
 - Start a new thread by voice with the defaults you set on your phone
 - Several machines at once; hands-free recording; cancel a voice message before it sends
+- Six phone tabs, swipe between them: Threads, Pages, Display, Alerts, Voice, Machines
 
 T3 Code G2 connects only to T3 Code servers you run yourself (T3 Code is free and open source). Pair it the same way as T3's mobile app: run `t3 auth pairing create` and enter the code. It has no servers, accounts or analytics of its own.
 
 No server yet? Tap on the first screen to try the demo.
 
-Open source: https://github.com/xrehpicx/t3-g2
-An independent client; not affiliated with T3 Tools or Even Realities.
+Source: https://github.com/h3cz/t3-g2
+Based on T3 Code G2 by xrehpicx (MIT). An independent client; not affiliated with T3 Tools or Even Realities.
 
 ## Privacy
 
-**Policy:** https://github.com/xrehpicx/t3-g2/blob/main/PRIVACY.md
+**Policy:** https://github.com/h3cz/t3-g2/blob/hecz/PRIVACY.md
 
 **Access permissions:** Microphone (voice messages, only while you hold the touchpad), Local network (your own T3 server)
 
@@ -58,6 +61,14 @@ An independent client; not affiliated with T3 Tools or Even Realities.
 ## Release notes (first version)
 
 See your pinned T3 Code threads live on your glasses, answer your agents' questions, and talk to them by voice.
+
+## Release notes (0.1.36)
+
+Swipe between tabs on the phone (Threads, Pages, Display, Alerts, Voice, Machines). App source and links in the About section now point to this fork (https://github.com/h3cz/t3-g2).
+
+## Release notes (0.1.37)
+
+New pages prefer a machine labelled NAS or server. Internal cleanup and dependency trim.
 
 ## Reviewer notes
 

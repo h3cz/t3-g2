@@ -2,6 +2,10 @@
  * A page can carry a small chart as inline SVG. The glasses show it in an image container, which takes
  * a PNG up to 288 x 144, so the SVG is drawn on a canvas and sent as a PNG.
  */
+import { liftValue, PRESETS } from './raster'
+
+/** The mid-tone lift line art gets everywhere on the glasses (see raster PRESETS.diagram). */
+const LINE_ART_GAMMA = PRESETS.diagram.gamma
 
 export const IMAGE_MAX_W = 288
 export const IMAGE_MAX_H = 144
@@ -16,9 +20,21 @@ export function extractSvg(reply: string): { text: string; svg: string | null } 
   return { text: (reply.slice(0, bare.index) + reply.slice(bare.index + bare[0].length)).replace(/\n{3,}/g, '\n\n').trim(), svg }
 }
 
-/** Anything that could run or fetch something: the image is drawn from the page's own text only. */
+/** Drawing tags a chart needs. Anything else, including the tags that fetch or run code, is rejected. */
+const DRAWING_TAGS = new Set(['svg', 'g', 'defs', 'title', 'desc', 'line', 'polyline', 'polygon', 'rect', 'circle', 'ellipse', 'path', 'text', 'tspan', 'lineargradient', 'radialgradient', 'stop'])
+
+/**
+ * The picture is drawn with an image element, which does not run script. This still refuses a tag
+ * outside the drawing set, an event handler (including `<svg/onload`), an entity, or a URL that is
+ * not a fragment, so a chart cannot fetch another host.
+ */
 export function safeSvg(svg: string): boolean {
-  return !/<script|<foreignObject|<image|<iframe|<use[\s>]|\son\w+\s*=|(?:href|src)\s*=\s*["']?(?!#)|url\(\s*["']?(?!#)|@import/i.test(svg)
+  const tags = [...svg.matchAll(/<\/?\s*([a-zA-Z][\w:.-]*)/g)]
+  if (!tags.length) return false
+  for (const [, name] of tags) {
+    if (!DRAWING_TAGS.has(name.toLowerCase().replace(/^.*:/, ''))) return false
+  }
+  return !/&|\/on[a-z]+\s*=|\son[a-z]+\s*=|javascript:|(?:href|src)\s*=\s*["']?(?!#)|url\(\s*["']?(?!#)|@import/i.test(svg)
 }
 
 /** The size to draw at: as wide as fits, keeping the SVG's proportions. */
@@ -68,7 +84,7 @@ export async function renderSvgPng(svg: string): Promise<RenderedImage | null> {
   const pixels = ctx.getImageData(0, 0, w, h)
   for (let i = 0; i < pixels.data.length; i += 4) {
     const lum = 0.299 * pixels.data[i] + 0.587 * pixels.data[i + 1] + 0.114 * pixels.data[i + 2]
-    const lifted = Math.min(255, Math.round(255 * Math.pow(lum / 255, 0.7)))
+    const lifted = liftValue(lum, LINE_ART_GAMMA)
     pixels.data[i] = pixels.data[i + 1] = pixels.data[i + 2] = lifted
     pixels.data[i + 3] = 255
   }

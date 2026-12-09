@@ -3,5 +3,10 @@ dist
 *.ehpk
 .DS_Store
 .env.local
+.env.personal.local
+.env*.local
 build
 *.local
+coverage
+test-results
+playwright-report

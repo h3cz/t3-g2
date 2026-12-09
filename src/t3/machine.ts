@@ -1,12 +1,14 @@
 import type { Net } from '../net'
 import { applyEvent, currentStep, type PendingRequest, fromSnapshot as liveFromSnapshot, type ThreadEvent, type ThreadLive } from './activity'
 import { AuthError, fetchThread } from './http'
+import { fetchMedia, type FetchedMedia } from './assets'
+import type { MediaSource } from '../glasses/media'
 import {
   DIAGNOSTICS_SCOPE, emptyInsights, hasScope, PROVIDERS_SCOPE, readHost, readLimits, readScheduled, readUsage,
   runTaskNow, setTaskEnabled, useResetCredit, type Insights,
 } from './insights'
 import type { ResetTarget } from './limits'
-import { launchThread, type LaunchInput } from './launch'
+import { launchThread, type Attachment, type LaunchInput, type StillValid } from './launch'
 import { isBusy, isGlassesThread, isOtherThread, toPinned } from './pinned'
 import { rpc, warmRpc } from './rpc'
 import { parseServerConfig, type ServerConfig } from './serverConfig'
@@ -241,6 +243,11 @@ export class Machine {
     return toPinned(t, projects, { id: this.id, label: this.record.label })
   }
 
+  /** The project a thread this server knows belongs to, if it is in the feed. */
+  projectOf(threadId: string): string | undefined {
+    return this.shell.threads.get(threadId)?.projectId
+  }
+
   projects() {
     return [...this.shell.projects.values()].sort((a, b) => a.title.localeCompare(b.title))
   }
@@ -295,12 +302,17 @@ export class Machine {
     return { close() { closed = true; handle?.close(); clearInterval(poller) } }
   }
 
-  sendVoice(thread: { id: string; status: ThreadStatus }, wav: Uint8Array, prompt: string) {
-    return this.guard(() => sendVoiceMessage(this.net, this.session, thread, wav, prompt))
+  sendVoice(thread: { id: string; status: ThreadStatus }, wav: Uint8Array, prompt: string, photo?: Attachment, stillValid?: StillValid) {
+    return this.guard(() => sendVoiceMessage(this.net, this.session, thread, wav, prompt, photo, undefined, stillValid))
   }
 
   respond(threadId: string, requestId: string, response: RequestResponse) {
     return this.guard(() => respondToRequest(this.net, this.session, threadId, requestId, response))
+  }
+
+  /** A picture or HTML file from a thread, fetched from this server only. */
+  media(threadId: string, source: MediaSource, signal?: AbortSignal): Promise<FetchedMedia> {
+    return this.guard(() => fetchMedia(this.net, this.session, threadId, source, undefined, signal))
   }
 
   sendText(thread: { id: string; status: ThreadStatus }, text: string) {

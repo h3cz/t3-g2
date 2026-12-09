@@ -30,9 +30,10 @@ describe('app.json (store rules)', () => {
     }
   })
   it('only asks for permissions the app uses', () => {
-    expect(manifest.permissions.map((p: { name: string }) => p.name).sort()).toEqual(['g2-microphone', 'network'])
+    expect(manifest.permissions.map((p: { name: string }) => p.name).sort()).toEqual(['camera', 'g2-microphone', 'network'])
     const source = readFileSync('src/glasses/controller.ts', 'utf8')
     expect(source).toContain('AudioInputSource.Glasses')
+    expect(readFileSync('src/camera/photo.ts', 'utf8')).toContain('captureImageFromCamera')
   })
 })
 

@@ -1,6 +1,6 @@
 import { assertAudible } from '../audio/wav'
 import type { Net } from '../net'
-import { canOperate, ReadOnlyError, uploadFile } from './launch'
+import { canOperate, ensureValid, ReadOnlyError, uploadFile, type Attachment, type StillValid } from './launch'
 import { rpc } from './rpc'
 import type { Session } from './session'
 import type { ThreadStatus } from './types'
@@ -32,14 +32,22 @@ function dispatchMessage(net: Net, session: Session, thread: Target, text: strin
 /**
  * Sends a voice message by attaching the raw WAV to the thread. The agent transcribes it itself
  * (the prompt tells it how); nothing else on the phone or in the cloud touches the audio.
+ * With a photo (Snap & Ask), the picture goes first and the voice second, in the same message.
  */
-export async function sendVoiceMessage(net: Net, session: Session, thread: Target, wav: Uint8Array, prompt: string, now = new Date()) {
+export async function sendVoiceMessage(net: Net, session: Session, thread: Target, wav: Uint8Array, prompt: string, photo?: Attachment, now = new Date(), stillValid?: StillValid) {
   if (!canOperate(session)) throw new ReadOnlyError()
   assertAudible(wav)
   const name = `voice-${now.toISOString().replace(/[:.]/g, '-')}.wav`
-  const attachment = await uploadFile(net, session, { name, mimeType: 'audio/wav', bytes: wav })
-  await dispatchMessage(net, session, thread, prompt, [attachment])
+  const attachments = await Promise.all([
+    ...(photo ? [uploadFile(net, session, photo, stillValid)] : []),
+    uploadFile(net, session, { name, mimeType: 'audio/wav', bytes: wav }, stillValid),
+  ])
+  ensureValid(stillValid)
+  await dispatchMessage(net, session, thread, prompt, attachments)
 }
+
+/** Added to the prompt when a photo goes with the voice message. */
+export const PHOTO_TEXT = 'The attached photo is from my phone camera; my spoken question (the WAV) is about it.'
 
 export async function sendTextMessage(net: Net, session: Session, thread: Target, text: string) {
   if (!canOperate(session)) throw new ReadOnlyError()

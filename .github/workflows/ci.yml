@@ -1,0 +1,151 @@
+name: CI
+
+on:
+  push:
+    branches: [hecz]
+    tags: ['v*']
+  pull_request:
+    branches: [hecz]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: Typecheck, test, build, pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests with coverage
+        run: npm run test:coverage
+
+      - name: Coverage summary
+        if: always()
+        run: |
+          [ -f coverage/coverage-summary.json ] || exit 0
+          node -e '
+            const t = require("./coverage/coverage-summary.json").total
+            const row = k => `| ${k} | ${t[k].pct}% | ${t[k].covered}/${t[k].total} |`
+            console.log(["### Unit test coverage", "", "| Metric | % | Covered |", "|---|---|---|",
+              ...["lines", "statements", "functions", "branches"].map(row)].join("\n"))
+          ' >> "$GITHUB_STEP_SUMMARY"
+
+      # Public build only: `npm run pack` builds with --mode public, which reads env files solely from
+      # the committed env/public/ and drops VITE_* from the environment. Never pack:personal here.
+      - name: Build and pack (public)
+        run: |
+          test ! -e .env.personal.local
+          npm run pack
+
+      # pack.mjs already runs this; repeated as its own step so the gate is visible in the run.
+      # It prints counts and file names only, never the addresses it finds.
+      - name: Check the package carries no private addresses
+        run: node scripts/check-public-package.mjs build/app.json dist t3-g2.ehpk
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t3-g2-ehpk
+          path: t3-g2.ehpk
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: coverage
+          path: coverage/
+          if-no-files-found: ignore
+
+  e2e:
+    name: End-to-end (Playwright)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - run: npm ci
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Build
+        run: npm run build
+
+      - name: Playwright
+        run: npx playwright test
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
+
+  release:
+    name: GitHub Release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [check, e2e]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      # Only release commits that are already on hecz: a tag pushed on any other commit stops here,
+      # before anything is written.
+      - name: Tagged commit is on hecz
+        run: |
+          git fetch --no-tags origin +refs/heads/hecz:refs/remotes/origin/hecz
+          tagged=$(git rev-parse "${GITHUB_REF}^{commit}")
+          if ! git merge-base --is-ancestor "$tagged" origin/hecz; then
+            echo "${GITHUB_REF_NAME} points at ${tagged}, which is not on hecz. Not releasing."; exit 1
+          fi
+
+      - name: Tag matches app.json version
+        run: |
+          version=$(node -p 'require("./app.json").version')
+          if [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match app.json version ${version}"; exit 1
+          fi
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: t3-g2-ehpk
+
+      - name: Create release with the .ehpk
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mv t3-g2.ehpk "t3-g2-${GITHUB_REF_NAME}.ehpk"
+          gh release create "${GITHUB_REF_NAME}" "t3-g2-${GITHUB_REF_NAME}.ehpk" \
+            --repo "${GITHUB_REPOSITORY}" --title "${GITHUB_REF_NAME}" --generate-notes --verify-tag

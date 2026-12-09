@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS } from '../settings'
 import type { ThreadLive } from './activity'
-import { DemoMachine } from './demo'
+import { DemoMachine, demoChartPng } from './demo'
 
 const net = { fetch: () => { throw new Error('demo must not touch the network') }, WebSocket: class {}, inEven: false } as never
 
@@ -73,5 +73,18 @@ describe('DemoMachine', () => {
     await vi.advanceTimersByTimeAsync(10)
     expect((live as unknown as ThreadLive).requests[0]).toMatchObject({ kind: 'approval', what: 'Run a command?' })
     demo.stop()
+  })
+
+  it('has a picture attached to a reply, served from the phone itself', async () => {
+    const demo = new DemoMachine(net, () => {})
+    let live: ThreadLive | null = null
+    demo.openThread('d4', l => { live = l })
+    await vi.advanceTimersByTimeAsync(0)
+    const attachment = live!.messages.flatMap(m => m.attachments ?? [])[0]
+    expect(attachment).toMatchObject({ type: 'image', name: 'ci-build-times.png' })
+    const got = await demo.media('d4', { type: 'attachment', id: attachment.id, mimeType: attachment.mimeType, name: attachment.name })
+    expect(got.mimeType).toBe('image/png')
+    expect(got.bytes).toEqual(demoChartPng())
+    await expect(demo.media('d4', { type: 'path', path: '/etc/passwd' })).rejects.toThrow()
   })
 })

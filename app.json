@@ -1,8 +1,8 @@
 {
-  "package_id": "how.raj.t3g2",
+  "package_id": "dev.hecz.t3g2",
   "edition": "202601",
-  "name": "t3code",
-  "version": "0.1.29",
+  "name": "T3 Code G2 (h3cz)",
+  "version": "0.1.37",
   "min_sdk_version": "0.0.16",
   "entrypoint": "index.html",
   "permissions": [
@@ -17,6 +17,10 @@
     {
       "name": "g2-microphone",
       "desc": "Hold the touchpad to record a voice message, which is sent to your T3 thread."
+    },
+    {
+      "name": "camera",
+      "desc": "Snap & Ask: take a photo with your phone's camera and send it, with your spoken question, only to your own paired T3 machine."
     }
   ],
   "supported_languages": [

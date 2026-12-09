@@ -2,10 +2,10 @@ import type { Net } from '../net'
 import { mintSocketTicket } from './http'
 import type { Session } from './session'
 
-interface Exit {
+export interface Exit {
   _tag: 'Success' | 'Failure'
   value?: unknown
-  cause?: Array<{ _tag: string; error?: { message?: string }; defect?: unknown }>
+  cause?: Array<{ _tag: string; error?: { _tag?: string; message?: string }; defect?: unknown }>
 }
 
 /** Some servers take several seconds to accept a socket (a busy remote box over Tailscale). */
@@ -19,6 +19,27 @@ export class SocketBlockedError extends Error {
     super(`Can't open a live connection to ${new URL(origin).host}. Pair it by its https address.`)
     this.name = 'SocketBlockedError'
   }
+}
+
+/**
+ * A request the server answered with a failure. `tag` is the server's error type (for example
+ * `EnvironmentAuthorizationError`), or `Die` for a request it could not even decode, so callers can tell
+ * kinds of failure apart without reading the server's wording.
+ */
+export class RpcError extends Error {
+  constructor(message: string, readonly tag: string) {
+    super(message)
+    this.name = 'RpcError'
+  }
+}
+
+export function failureTag(exit: Exit): string {
+  for (const part of exit.cause ?? []) {
+    const tag = part.error?._tag
+    if (typeof tag === 'string') return tag
+    if (part._tag === 'Die') return 'Die'
+  }
+  return 'Unknown'
 }
 
 export function failureMessage(exit: Exit): string {
@@ -86,7 +107,7 @@ class RpcConnection {
     this.pending.delete(id)
     clearTimeout(waiter.timer)
     if (frame.exit._tag === 'Success') waiter.resolve(frame.exit.value)
-    else waiter.reject(new Error(failureMessage(frame.exit)))
+    else waiter.reject(new RpcError(failureMessage(frame.exit), failureTag(frame.exit)))
     this.scheduleIdle()
   }
 
