@@ -8,20 +8,20 @@ G2 for T3 Code is a client for [T3 Code](https://github.com/pingdotgg/t3code) se
 
 ## What the app connects to
 
-Only the T3 Code servers you pair it with, at the addresses you enter or approve. Nothing is sent to the developer of this app or to any other third party. From those servers it reads your threads and, for the Dashboard and Usage pages, the machine's CPU and memory, usage limits for each account a server reports (including accounts behind a usage-limit proxy, shown by email), scheduled tasks and token spend. It can also, when you ask on the glasses, run or pause a scheduled task, allow or deny an approval, or spend a reset credit. It shows them on your glasses and phone and stores none of them. When you open a picture or HTML file an agent attached to a reply, the app downloads it from that same server, converts it for the glasses on your phone, and keeps only the last one in memory. Images that link to any other site are never fetched.
+Only the T3 Code servers you pair it with, at the addresses you enter or approve. Nothing is sent to the developer of this app, and the app has no analytics. What happens after a message reaches your server (for example, which AI provider your agent uses) depends on your server and how you have configured it. From those servers it reads your threads and, for the Dashboard and Usage pages, the machine's CPU and memory, usage limits for each account a server reports (including accounts behind a usage-limit proxy, shown by email), scheduled tasks and token spend. It can also, when you ask on the glasses, run or pause a scheduled task, allow or deny an approval, or spend a reset credit. It shows them on your glasses and phone and stores none of them. When you open a picture or HTML file an agent attached to a reply, the app downloads it from that same server, converts it for the glasses on your phone, and keeps only the last one in memory. Images that link to any other site are never fetched.
 
 ## Permissions
 
 | Permission | What it is used for |
 |---|---|
 | **Network** | Reading your pinned threads from your own T3 server and sending your messages to it. The app's network whitelist covers Tailscale HTTPS addresses (`*.ts.net`) used to reach self-hosted servers. |
-| **Glasses microphone** | Recording a voice message while you hold the touchpad. Recording starts only while you hold, and stops when you release, double tap, or leave the app. |
+| **Glasses microphone** | Recording a voice message. Recording starts only when you hold the touchpad or choose hands-free recording from the glasses menu, and stops when you release (or tap, in hands-free mode), double tap, or leave the app. |
 
 The Camera permission is not requested by the public build. It is used only in personal builds with the Snap & Ask feature enabled.
 
 ## Voice recordings
 
-A recording is uploaded as a WAV file only to the T3 server you are talking to, as an attachment on your thread, and only when you release to send. Empty, very short or silent recordings are discarded on the device and never uploaded. Transcription happens on your T3 machine, by the agent, using whatever speech-to-text that machine has. This app does not transcribe audio or send it anywhere else. In demo mode nothing is uploaded at all.
+A recording is uploaded as a WAV file only to the T3 server you are talking to, as an attachment on your thread, and only when you send it: start recording by holding the touchpad or choosing hands-free recording. If a send countdown is enabled, you can cancel before the recording is uploaded. Empty, very short or silent recordings are discarded on the device and never uploaded. Transcription happens on your T3 machine, by the agent, using whatever speech-to-text that machine has. This app does not transcribe audio or send it anywhere else. Any further processing depends on your server and its configured AI provider. In demo mode nothing is uploaded at all.
 
 ## Photos (Snap & Ask — personal builds only)
 

@@ -70,9 +70,9 @@ Source: https://github.com/h3cz/t3-g2
 - Network: only your own T3 Code server over Tailscale HTTPS (`*.ts.net`)
 - Glasses microphone: voice messages, only while you hold the touchpad or during hands-free recording
 
-**Data collection:** AI technology used. Your messages and voice recordings are sent only to your own T3 Code server, where your AI coding agent processes them.
+**Data collection:** AI technology used. Your messages and voice recordings are sent only to your paired T3 Code server; the app's developer receives nothing and the app has no analytics. Any further processing depends on your server and its configured AI provider.
 
-**Third-party services:** None. The app talks only to T3 Code servers you pair.
+**Third-party services:** The app itself talks only to T3 Code servers you pair. Your server may use an AI provider you configure.
 
 ## Release notes (first public version)
 
