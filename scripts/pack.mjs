@@ -17,6 +17,14 @@ if (personal && existsSync('.env.personal.local')) {
   network.whitelist = [...new Set([...network.whitelist, ...all])]
 }
 
+// Camera permission is only included in personal builds (Snap & Ask is hidden in public builds).
+if (personal) {
+  manifest.permissions.push({
+    name: 'camera',
+    desc: "Snap & Ask: take a photo with your phone's camera and send it, with your spoken question, only to your own paired T3 machine.",
+  })
+}
+
 mkdirSync('build', { recursive: true })
 writeFileSync('build/app.json', JSON.stringify(manifest, null, 2) + '\n')
 console.log(`whitelist (${personal ? 'personal' : 'public'}): ${network.whitelist.length} entries`)

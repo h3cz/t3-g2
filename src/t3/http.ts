@@ -1,4 +1,4 @@
-import type { Net } from '../net'
+﻿import type { Net } from '../net'
 import type { PairingTarget } from './pairing'
 import type { Session } from './session'
 import type { ShellSnapshot, ThreadBounded } from './types'
@@ -115,9 +115,22 @@ export interface Descriptor {
 
 /** Public identity of a server: lets re-pairing the same machine replace it instead of duplicating it. */
 export async function fetchDescriptor(net: Net, origin: string, timeoutMs = 0): Promise<Descriptor> {
-  const response = await net.fetch(`${origin}/.well-known/t3/environment`, timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : undefined)
+  let response: Response
+  try {
+    response = await net.fetch(`${origin}/.well-known/t3/environment`, timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : undefined)
+  } catch (cause) {
+    throw new Error(
+      'Could not reach that address. Use the Tailscale HTTPS address of a running T3 Code server your phone can reach (for example machine.your-tailnet.ts.net).',
+      { cause },
+    )
+  }
   if (!response.ok) throw new Error('That address does not look like a T3 server.')
-  const body = (await response.json()) as Partial<Descriptor>
+  let body: Partial<Descriptor>
+  try {
+    body = (await response.json()) as Partial<Descriptor>
+  } catch {
+    throw new Error('That address does not look like a T3 server.')
+  }
   if (!body.environmentId) throw new Error('That address does not look like a T3 server.')
   return { environmentId: body.environmentId, label: body.label || new URL(origin).host }
 }

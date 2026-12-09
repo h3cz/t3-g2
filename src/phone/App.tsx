@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+﻿import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { StatusDot } from 'even-toolkit/web/status-dot'
 import type { Fleet, FleetState } from '../fleet'
 import { getThemeDef } from '../themes'
@@ -105,7 +105,7 @@ export function App({ fleet }: { fleet: Fleet }) {
     <div className="min-h-screen bg-bg max-w-xl mx-auto">
       <div className="sticky top-0 z-40 bg-bg px-3 pt-4">
         <header className="flex items-center justify-between px-1">
-          <h1 className="text-[24px] tracking-[-0.72px] font-normal m-0">T3 Code</h1>
+          <h1 className="text-[24px] tracking-[-0.72px] font-normal m-0">G2 for T3 Code</h1>
           <span className="flex items-center gap-2 text-[13px] text-text-dim">
             <StatusDot connected={paired && live === state.machines.length} />
             {state.phase === 'loading' ? 'Starting…' : status}

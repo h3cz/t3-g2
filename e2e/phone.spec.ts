@@ -1,9 +1,9 @@
-import { expect, test as plain } from '@playwright/test'
+﻿import { expect, test as plain } from '@playwright/test'
 import { test } from './glasses'
 
 plain('without the Even app, the phone page still renders and offers pairing', async ({ page }) => {
   await page.goto('/')
-  await expect(page.getByRole('heading', { name: 'T3 Code' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'G2 for T3 Code' })).toBeVisible()
   // The bridge wait gives up after 2.5 s and the page falls back to browser storage.
   await expect(page.getByText('Not connected')).toBeVisible({ timeout: 10_000 })
   await expect(page.getByText('Try the demo')).toBeVisible()
@@ -13,7 +13,7 @@ plain('without the Even app, the phone page still renders and offers pairing', a
 test('unpaired, the phone shows pairing and the glasses offer the demo', async ({ page, glasses }) => {
   await expect(page.getByText('Not connected')).toBeVisible()
   await expect(page.getByText('Try the demo')).toBeVisible()
-  expect(await glasses.text('head')).toBe('T3 Code')
+  expect(await glasses.text('head')).toBe('G2 for T3 Code')
   await glasses.expectText('body', 'Not connected.')
 })
 
@@ -93,4 +93,12 @@ plain('About & licences shows the MIT licence and NOTICE shipped in the package'
   const served = await page.request.get('/LICENSE.txt')
   expect(served.ok()).toBe(true)
   expect(await served.text()).toContain('MIT License')
+})
+
+test('unpaired, double tap exits the app (B1)', async ({ glasses }) => {
+  await glasses.expectText('head', 'G2 for T3 Code')
+  await glasses.expectText('body', 'Not connected.')
+  await glasses.doubleTap()
+  const calls = await glasses.calls()
+  expect(calls).toContain('shutDownPageContainer')
 })

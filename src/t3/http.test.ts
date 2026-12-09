@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
-import { uploadAttachment, uploadUrl } from './http'
+﻿import { describe, expect, it, vi } from 'vitest'
+import { fetchDescriptor, uploadAttachment, uploadUrl } from './http'
 import type { Net } from '../net'
 
 describe('uploadUrl', () => {
@@ -61,5 +61,45 @@ describe('uploadAttachment never follows the upload off the paired origin', () =
   it('fails when the transport refused the redirect', async () => {
     const { net } = netWith(() => Promise.reject(new TypeError('Failed to fetch')))
     await expect(uploadAttachment(net, session, '/a', bytes)).rejects.toThrow(/Upload failed/)
+  })
+})
+
+describe('fetchDescriptor', () => {
+  const makeNet = (fetcher: () => Promise<Response>): Net => ({
+    fetch: (_url: string, _init?: RequestInit) => fetcher(),
+  } as unknown as Net)
+
+  it('gives a Tailscale hint when the server is unreachable', async () => {
+    const net = makeNet(() => Promise.reject(new TypeError('Failed to fetch')))
+    await expect(fetchDescriptor(net, 'https://machine.ts.net')).rejects.toThrow(/Tailscale/)
+  })
+
+  it('preserves the original cause when unreachable', async () => {
+    const cause = new TypeError('Failed to fetch')
+    const net = makeNet(() => Promise.reject(cause))
+    const err = await fetchDescriptor(net, 'https://machine.ts.net').catch(e => e)
+    expect(err.cause).toBe(cause)
+  })
+
+  it("gives 'not a T3 server' for a non-ok HTTP response", async () => {
+    const net = makeNet(() => Promise.resolve(new Response(null, { status: 404 })))
+    await expect(fetchDescriptor(net, 'https://machine.ts.net')).rejects.toThrow(/T3 server/)
+  })
+
+  it("gives 'not a T3 server' when the response body is not JSON", async () => {
+    const net = makeNet(() => Promise.resolve(new Response('not json', { status: 200 })))
+    await expect(fetchDescriptor(net, 'https://machine.ts.net')).rejects.toThrow(/T3 server/)
+  })
+
+  it("gives 'not a T3 server' when the JSON has no environmentId", async () => {
+    const net = makeNet(() => Promise.resolve(new Response(JSON.stringify({ label: 'x' }), { status: 200 })))
+    await expect(fetchDescriptor(net, 'https://machine.ts.net')).rejects.toThrow(/T3 server/)
+  })
+
+  it('returns the descriptor on a valid response', async () => {
+    const net = makeNet(() => Promise.resolve(new Response(JSON.stringify({ environmentId: 'env-1', label: 'My Machine' }), { status: 200 })))
+    const result = await fetchDescriptor(net, 'https://machine.ts.net')
+    expect(result.environmentId).toBe('env-1')
+    expect(result.label).toBe('My Machine')
   })
 })

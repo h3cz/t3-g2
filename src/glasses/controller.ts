@@ -1,4 +1,4 @@
-import type {
+﻿import type {
   AudioInputSource as AudioSource,
   EvenAppBridge,
   EvenHubEvent,
@@ -428,14 +428,14 @@ export class GlassesController {
   // --- state -------------------------------------------------------------------------------
 
   private async onFleet(state: FleetState) {
-    if (state.phase === 'loading') return this.showMessage('T3 Code', 'Connecting...')
+    if (state.phase === 'loading') return this.showMessage('G2 for T3 Code', 'Connecting...')
     this.dropOrphanedSends()
     this.checkMediaPairings(state)
     if (state.phase === 'unpaired') {
       this.closeThreadStream()
       this.stopGenerate()
       this.screen = 'status'
-      return this.showMessage('T3 Code', 'Not connected.\n\nOpen this app on your phone\nand pair it with your T3 Code machine.\n\nTap to try the demo.')
+      return this.showMessage('G2 for T3 Code', 'Not connected.\n\nOpen this app on your phone\nand pair it with your T3 Code machine.\n\nTap to try the demo.')
     }
     if (!this.page || !state.settings.pages.includes(this.page)) this.page = state.settings.startPage
     this.pinnedList = state.threads
@@ -456,7 +456,7 @@ export class GlassesController {
     const unreachable = state.machines.length > 0 && state.machines.every(m => m.link !== 'live' && m.error)
     if (unreachable && !state.threads.length) {
       this.screen = 'status'
-      return this.showMessage('T3 Code', `Can't reach your machine.\n\n${state.machines[0]?.error ?? ''}\nRetrying...`)
+      return this.showMessage('G2 for T3 Code', `Can't reach your machine.\n\n${state.machines[0]?.error ?? ''}\nRetrying...`)
     }
     if (this.screen !== 'list') { this.screen = 'list'; this.layout = '' }
     return this.renderList()
@@ -772,6 +772,7 @@ export class GlassesController {
   }
 
   private switchPage(page: Page) {
+    if (this.fleet.state.phase === 'unpaired') return
     if (!this.pages.includes(page)) return
     this.unwatchAll()
     this.page = page
@@ -1145,6 +1146,7 @@ export class GlassesController {
   }
 
   private openCursor() {
+    if (this.fleet.state.phase === 'unpaired') return
     const rows = this.rows()
     const row = rows[this.cursor(rows)]
     if (row.key === 'new') return void this.openCompose()
@@ -2631,7 +2633,7 @@ export class GlassesController {
   private voiceMenu(): Array<[number, string]> {
     if (this.hold) return [[MENU_CANCEL_SEND, this.photo ? 'Cancel photo + voice' : 'Cancel voice send']]
     if (this.latched && this.recorder.busy) return [[MENU_SEND_NOW, 'Send recording'], [MENU_DISCARD, 'Discard recording']]
-    return [[MENU_RECORD, 'Record hands-free'], ...(this.snapOrigin() ? [[MENU_SNAP, 'Snap & Ask'] as [number, string]] : [])]
+    return [[MENU_RECORD, 'Record hands-free'], ...(import.meta.env.VITE_FEATURE_SNAP !== 'false' && this.snapOrigin() ? [[MENU_SNAP, 'Snap & Ask'] as [number, string]] : [])]
   }
 
   /** Where a Snap & Ask started here would go: the open thread or this compose screen. Null elsewhere. */
@@ -3166,6 +3168,7 @@ export class GlassesController {
       // paused, ignore them so the recording survives a stack of notifications.
       if (this.recorder.recording || (this.recorder.busy && !this.recorder.paused)) void this.pauseRecording()
       else if (this.recorder.paused) return
+      else if (this.fleet.state.phase === 'unpaired') void this.bridge.shutDownPageContainer(1)
       else if (this.screen === 'answer') void this.closeAnswer()
       else if (this.screen === 'generate') { if (this.gen) this.backFromGenerate(this.gen); else this.leaveGenerate(true) }
       else if (this.screen === 'media') {

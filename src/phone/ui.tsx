@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+﻿import { useEffect, useState, type ReactNode } from 'react'
 import { Button } from 'even-toolkit/web/button'
 import { Input } from 'even-toolkit/web/input'
 import { ListItem } from 'even-toolkit/web/list-item'
@@ -41,6 +41,7 @@ export function AboutLicences() {
           {text ?? 'Loading…'}
         </pre>
       )}
+      <p className="mt-1 m-0">An independent, open-source client for T3 Code; not made by or affiliated with T3 Tools or Even Realities.</p>
     </div>
   )
 }
@@ -160,7 +161,7 @@ export function Diagnostics({ steps }: { steps: DiagStep[] | 'running' }) {
   )
 }
 
-export function PairForm({ fleet, origin, label }: { fleet: Fleet; origin?: string; label?: string }) {
+export function PairForm({ fleet, origin, label, intro }: { fleet: Fleet; origin?: string; label?: string; intro?: boolean }) {
   const [host, setHost] = useState(origin ?? DEFAULT_SERVER)
   const [code, setCode] = useState('')
   const [busy, setBusy] = useState(false)
@@ -186,11 +187,24 @@ export function PairForm({ fleet, origin, label }: { fleet: Fleet; origin?: stri
           <span className="text-[13px] text-text-dim truncate">{origin && new URL(origin).host}</span>
         </div>
       )}
-      {!origin && (
-        <Input value={host} onChange={e => setHost(e.target.value)} placeholder="machine.your-tailnet.ts.net" inputMode="url" autoCapitalize="off" spellCheck={false} aria-label="Server address or pairing link" />
+      {intro && (
+        <p className="text-[13px] text-text-dim m-0">
+          G2 for T3 Code connects to your own T3 Code server over Tailscale. The server address is the
+          Tailscale HTTPS address for your machine (for example machine.your-tailnet.ts.net).
+          Run t3 auth pairing create on the server to get a pairing code.
+        </p>
       )}
-      <div className="flex gap-2">
-        <Input className="flex-1" value={code} onChange={e => setCode(e.target.value)} placeholder="Pairing code" autoCapitalize="off" spellCheck={false} aria-label="Pairing code" />
+      {!origin && (
+        <label className="block space-y-1">
+          <span className="text-[13px] text-text-dim">Server address</span>
+          <Input value={host} onChange={e => setHost(e.target.value)} placeholder="machine.your-tailnet.ts.net" inputMode="url" autoCapitalize="off" spellCheck={false} aria-label="Server address" />
+        </label>
+      )}
+      <div className="flex gap-2 items-end">
+        <label className="flex-1 block space-y-1">
+          <span className="text-[13px] text-text-dim">Pairing code</span>
+          <Input className="w-full" value={code} onChange={e => setCode(e.target.value)} placeholder="Pairing code" autoCapitalize="off" spellCheck={false} aria-label="Pairing code" />
+        </label>
         <Button type="submit" size="sm" disabled={busy}>{busy ? 'Connecting…' : 'Connect'}</Button>
       </div>
       {error && <p className="text-[13px] text-negative-text">{error}</p>}

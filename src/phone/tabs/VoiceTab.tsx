@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+﻿import { useEffect, useMemo, useState } from 'react'
 import { Button } from 'even-toolkit/web/button'
 import { Input } from 'even-toolkit/web/input'
 import { Select } from 'even-toolkit/web/select'
@@ -149,7 +149,7 @@ export function VoiceTab({ fleet, state }: { fleet: Fleet; state: FleetState }) 
           note="From the glasses menu (on the thread list or a picture), say what to draw. A Codex thread makes it with its image tool, saves it under the project's generated/ folder, and the glasses open it."
         >
           {multi && (
-            <Row label="Machine" hint={`Auto uses ${state.machines.find(m => m.id === pickGenerateMachine(state.machines, '', machine?.id ?? null))?.label ?? 'the default machine'} (it prefers the NAS).`}>
+            <Row label="Machine" hint={`Auto uses ${state.machines.find(m => m.id === pickGenerateMachine(state.machines, '', machine?.id ?? null))?.label ?? 'the default machine'}.`}>
               <Select
                 value={state.machines.some(m => m.id === s.generateMachine) ? s.generateMachine : ''}
                 options={[{ value: '', label: 'Auto' }, ...state.machines.map(m => ({ value: m.id, label: m.label }))]}

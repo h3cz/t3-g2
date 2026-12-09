@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+﻿import { useEffect, useState } from 'react'
 import { Button } from 'even-toolkit/web/button'
 import { ListItem } from 'even-toolkit/web/list-item'
 import { StatusDot } from 'even-toolkit/web/status-dot'
@@ -48,10 +48,15 @@ export function MachinesTab({ fleet, state }: { fleet: Fleet; state: FleetState 
           </div>
         ))}
         {found.map(f => <PairForm key={f.origin} fleet={fleet} origin={f.origin} label={`${f.label} found nearby`} />)}
+        {!fleet.demoActive && !state.machines.length && !found.length && (
+          <ListItem title="Try the demo" subtitle="Sample threads, no server needed" onPress={() => void fleet.startDemo()} />
+        )}
         {(addOpen || (!state.machines.length && !found.length))
-          ? <PairForm fleet={fleet} />
+          ? <PairForm fleet={fleet} intro={!state.machines.length && !found.length} />
           : <ListItem title="Add a machine by address" onPress={() => setAddOpen(true)} />}
-        {!fleet.demoActive && <ListItem title="Try the demo" subtitle="Sample threads, no server needed" onPress={() => void fleet.startDemo()} />}
+        {!fleet.demoActive && (state.machines.length > 0 || found.length > 0) && (
+          <ListItem title="Try the demo" subtitle="Sample threads, no server needed" onPress={() => void fleet.startDemo()} />
+        )}
       </Section>
     </>
   )
