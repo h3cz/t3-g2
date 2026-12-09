@@ -197,7 +197,7 @@ export function PairForm({ fleet, origin, label, intro }: { fleet: Fleet; origin
       {!origin && (
         <label className="block space-y-1">
           <span className="text-[13px] text-text-dim">Server address</span>
-          <Input value={host} onChange={e => setHost(e.target.value)} placeholder="machine.your-tailnet.ts.net" inputMode="url" autoCapitalize="off" spellCheck={false} aria-label="Server address" />
+          <Input value={host} onChange={e => setHost(e.target.value)} placeholder="machine.your-tailnet.ts.net" inputMode="url" autoCapitalize="off" spellCheck={false} aria-label="Server address or pairing link" />
         </label>
       )}
       <div className="flex gap-2 items-end">
