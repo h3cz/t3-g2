@@ -122,7 +122,7 @@ export const THEME_DEFS: ThemeDef[] = [
     light: mk(
       '#fdf7fd', '#faf3fb', '#f7eef8', '#eee1ed',
       '#eee1ed', '#f7eef8',
-      '#501854', '#ac1668', '#ffffff',
+      '#501854', '#8c4a6e', '#ffffff',
       '#db2777',
       '#4bb956', '#f7086c',
     ),

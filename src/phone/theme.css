@@ -94,6 +94,22 @@ html:not([data-theme])[data-theme-mode="dark"] {
   --color-negative-alpha: rgba(239, 83, 80, 0.15);
 }
 
+/*
+ * The even-toolkit Toggle uses hardcoded Even-light SVG fill values:
+ *   unchecked track: #E4E4E4 (light gray) · checked track: #232323 (near-black) · knob: white
+ * In Even dark those defaults are unreadable (light track + white knob = one white blob).
+ * Override via CSS which wins over SVG presentation attributes.
+ */
+[data-theme="even"][data-theme-mode="dark"] [role="switch"] svg path:first-child {
+  fill: #8a7f72 !important; /* unchecked: muted warm-gray track */
+}
+[data-theme="even"][data-theme-mode="dark"] [role="switch"][aria-checked="true"] svg path:first-child {
+  fill: #f0ebe3 !important; /* checked: bright text-color track */
+}
+[data-theme="even"][data-theme-mode="dark"] [role="switch"] svg path:last-child {
+  fill: #0c0a07 !important; /* knob: near-black, contrasts with both track states */
+}
+
 /* T3 Code ------------------------------------------------------------------ */
 [data-theme="t3-code"] {
   --color-bg: #fcfcfc;
@@ -144,8 +160,8 @@ html:not([data-theme])[data-theme-mode="dark"] {
   --color-border: #eee1ed;
   --color-border-light: #f7eef8;
   --color-text: #501854;
-  --color-text-dim: #ac1668;
-  --color-text-muted: #ac1668;
+  --color-text-dim: #8c4a6e;
+  --color-text-muted: #8c4a6e;
   --color-text-highlight: #ffffff;
   --color-accent: #db2777;
   --color-accent-alpha: rgba(219, 39, 119, 0.08);

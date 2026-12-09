@@ -22,19 +22,17 @@ function resolveTheme(settings: FleetState['settings'], serverTheme: FleetState[
 }
 
 /** Resolve appearance → 'light' | 'dark', using system media query for 'system'. */
-function resolveMode(appearance: FleetState['settings']['appearance'], serverTheme: FleetState['serverTheme'], effectiveTheme: string): 'light' | 'dark' {
-  let mode = appearance
-  if (mode === 'system' && effectiveTheme === 'follow-t3') {
-    // Shouldn't happen (follow-t3 is resolved before here), but be safe
-    mode = 'system'
+function resolveMode(appearance: FleetState['settings']['appearance'], serverTheme: FleetState['serverTheme'], rawTheme: string): 'light' | 'dark' {
+  const mode = appearance
+  // When the user picks "Follow T3" + "System", honour the server's configured appearance
+  // before falling back to the OS preference.
+  if (mode === 'system' && rawTheme === 'follow-t3' && serverTheme?.appearance) {
+    return serverTheme.appearance === 'dark' ? 'dark' : 'light'
   }
   if (mode === 'system') {
     return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
   }
   if (mode === 'dark') return 'dark'
-  // For 'follow-t3' effective theme, the server may also specify an appearance.
-  if (appearance === 'system' && serverTheme?.appearance === 'dark') return 'dark'
-  if (appearance === 'system' && serverTheme?.appearance === 'light') return 'light'
   return 'light'
 }
 

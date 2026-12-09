@@ -31,7 +31,7 @@ function ThemeSwatch({ themeId, label, accentLight, accentDark, selected, mode, 
     >
       <span
         aria-hidden
-        className={`block w-8 h-8 border-2 ${selected ? 'border-accent' : 'border-border'}`}
+        className={`block w-8 h-8 border-2 ${selected ? 'border-accent' : 'border-text-dim'}`}
         style={isFollow
           ? { background: `linear-gradient(135deg, ${accentLight} 50%, ${accentDark} 50%)` }
           : { backgroundColor: accent }}
