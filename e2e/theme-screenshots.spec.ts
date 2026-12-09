@@ -171,3 +171,61 @@ test.describe('Follow T3 via demo', () => {
     }
   })
 })
+
+test.describe('Even dark — neutral app palette computed CSS', () => {
+  test('--color-bg and --color-surface match Even app pixel samples', async ({ page }) => {
+    await bootToDemo(page)
+    await applyThemeViaStorage(page, 'even', 'dark')
+    await page.reload()
+    await expect(page.getByText('Connected', { exact: true })).toBeVisible({ timeout: 10_000 })
+
+    const bg = await readCSSVar(page, '--color-bg')
+    const surface = await readCSSVar(page, '--color-surface')
+    const accent = await readCSSVar(page, '--color-accent')
+    const negText = await readCSSVar(page, '--color-negative-text')
+
+    expect(bg).toBe('#232323')
+    expect(surface).toBe('#2e2e2e')
+    // Browsers may compact #eeeeee → #eee; accept both canonical and shorthand forms.
+    expect(accent).toMatch(/^#(eeeeee|eee)$/i)
+    // negativeText must be a non-empty colour value.
+    expect(negText).toBeTruthy()
+    // The brighter accessible negativeText (#ff6961) must not equal the vivid UI negative (#ff453a).
+    expect(negText).not.toBe('#ff453a')
+
+    // Before screenshot.
+    await page.getByRole('tab', { name: 'Threads' }).click()
+    await page.waitForTimeout(200)
+    await page.screenshot({ path: path.join(OUT_DIR, 'even-dark-palette-threads-before.png'), fullPage: false })
+
+    // After screenshot (Display tab).
+    await page.getByRole('tab', { name: 'Display' }).click()
+    await page.waitForTimeout(200)
+    await page.screenshot({ path: path.join(OUT_DIR, 'even-dark-palette-display-after.png'), fullPage: false })
+  })
+})
+
+test.describe('Follow T3 note', () => {
+  test('shows "no theme set" note when server has no theme configured', async ({ page }) => {
+    await bootToDemo(page)
+    // Apply follow-t3 and reload so the note renders.
+    await applyThemeViaStorage(page, 'follow-t3', 'system')
+    await page.reload()
+    await expect(page.getByText('Connected', { exact: true })).toBeVisible({ timeout: 10_000 })
+
+    await page.getByRole('tab', { name: 'Display' }).click()
+    await expect(page.getByRole('tab', { name: 'Display' })).toHaveAttribute('aria-selected', 'true')
+    await page.waitForTimeout(300)
+
+    // The note must be visible — either the "no theme set" fallback or "Following T3: X".
+    const note = page.locator('[role="status"]')
+    await expect(note).toBeVisible({ timeout: 3_000 })
+    const text = await note.textContent() ?? ''
+    // Must contain either the fallback or the "Following T3:" prefix.
+    const isFollowing = text.startsWith('Following T3:')
+    const isFallback = text.includes('no theme set')
+    expect(isFollowing || isFallback).toBe(true)
+
+    await page.screenshot({ path: path.join(OUT_DIR, 'follow-t3-note.png'), fullPage: false })
+  })
+})

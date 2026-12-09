@@ -43,8 +43,16 @@ html, body {
   overscroll-behavior: none;
 }
 
-/* No rounded corners anywhere, including the toolkit's cards, fields and dots. */
-*, *::before, *::after { border-radius: 0 !important; }
+/*
+ * Force square corners on all non-Even themes so toolkit components don't show
+ * unintended rounding. Even theme intentionally keeps the toolkit's default
+ * rounding (~6–12 px) to match the Even app's visual language.
+ * html[data-theme] ensures the rule only fires after the theme attribute is set
+ * (the initial flash before JS runs is too brief to matter).
+ */
+html[data-theme]:not([data-theme="even"]) *,
+html[data-theme]:not([data-theme="even"]) *::before,
+html[data-theme]:not([data-theme="even"]) *::after { border-radius: 0 !important; }
 
 /* ─── Per-theme token overrides ───────────────────────────────────────────── */
 /*
@@ -56,6 +64,9 @@ html, body {
 
 /* Even -------------------------------------------------------------------- */
 [data-theme="even"] {
+  /* Even theme uses the toolkit's natural rounding (--radius-default from @theme is 0;
+     override here so Even components match the Even app's ~12 px card corners). */
+  --radius-default: 12px;
   --color-bg: #eeeeee;
   --color-surface: #ffffff;
   --color-surface-light: #f6f6f6;
@@ -78,24 +89,28 @@ html, body {
 
 [data-theme="even"][data-theme-mode="dark"],
 html:not([data-theme])[data-theme-mode="dark"] {
-  --color-bg: #0c0a07;
-  --color-surface: #161310;
-  --color-surface-light: #1e1a16;
-  --color-surface-lighter: #28221a;
-  --color-border: #28221a;
-  --color-border-light: #1e1a16;
-  --color-text: #f0ebe3;
-  --color-text-dim: #8a7f72;
-  --color-text-muted: #8a7f72;
-  --color-text-highlight: #0c0a07;
-  --color-accent: #ffffff;
-  --color-accent-alpha: rgba(255, 255, 255, 0.08);
-  --color-input-bg: rgba(255, 255, 255, 0.08);
+  /* Neutral Even app dark palette — pixel-sampled from the Even Realities app dark theme.
+     bg=#232323 (page), surface=#2e2e2e (cards), surface-light/lighter=#3a/3e3e3e (raised).
+     Accent is light (#eeeeee) with dark text on it, matching Even app selection colour.
+     negativeText brightened to #ff6961 for >=4.5:1 on both bg and surface. */
+  --color-bg: #232323;
+  --color-surface: #2e2e2e;
+  --color-surface-light: #3a3a3a;
+  --color-surface-lighter: #3e3e3e;
+  --color-border: #3e3e3e;
+  --color-border-light: #3a3a3a;
+  --color-text: #eeeeee;
+  --color-text-dim: #969696;
+  --color-text-muted: #969696;
+  --color-text-highlight: #232323;
+  --color-accent: #eeeeee;
+  --color-accent-alpha: rgba(238, 238, 238, 0.08);
+  --color-input-bg: rgba(238, 238, 238, 0.08);
   --color-positive: #26a69a;
   --color-positive-alpha: rgba(38, 166, 154, 0.15);
-  --color-negative: #ef5350;
-  --color-negative-alpha: rgba(239, 83, 80, 0.15);
-  --color-negative-text: #f87171;
+  --color-negative: #ff453a;
+  --color-negative-alpha: rgba(255, 69, 58, 0.15);
+  --color-negative-text: #ff6961;
 }
 
 /* T3 Code ------------------------------------------------------------------ */

@@ -163,3 +163,41 @@ describe('contrastRatio', () => {
     expect(a).toBeCloseTo(b, 10)
   })
 })
+
+describe('Even dark — neutral app palette (0.1.40)', () => {
+  const dark = getThemeDef('even').dark
+
+  it('bg matches Even app page background #232323', () => {
+    expect(dark.bg).toBe('#232323')
+  })
+
+  it('surface matches Even app card colour #2e2e2e', () => {
+    expect(dark.surface).toBe('#2e2e2e')
+  })
+
+  it('accent is light (#eeeeee) to match Even app selection colour', () => {
+    expect(dark.accent).toBe('#eeeeee')
+  })
+
+  it('textHighlight is dark on the light accent', () => {
+    // Must be dark so text on the #eeeeee accent button is readable.
+    expect(contrastRatio(dark.textHighlight, dark.accent)).toBeGreaterThanOrEqual(4.5)
+  })
+
+  it('negative is Even app destructive red #ff453a', () => {
+    expect(dark.negative).toBe('#ff453a')
+  })
+
+  it('negativeText >= 4.5:1 on surface (#2e2e2e)', () => {
+    expect(contrastRatio(dark.negativeText, dark.surface)).toBeGreaterThanOrEqual(4.5)
+  })
+
+  it('textDim >= 4.5:1 on bg (#232323)', () => {
+    // Secondary text must be legible on the page background.
+    expect(contrastRatio(dark.textDim, dark.bg)).toBeGreaterThanOrEqual(4.5)
+  })
+
+  it('textDim >= 4.5:1 on surface (#2e2e2e)', () => {
+    expect(contrastRatio(dark.textDim, dark.surface)).toBeGreaterThanOrEqual(4.5)
+  })
+})

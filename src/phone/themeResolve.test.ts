@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { resolveMode, resolveTheme } from './themeResolve'
+import { followT3Note, resolveMode, resolveTheme } from './themeResolve'
 import { DEFAULT_SETTINGS } from '../settings'
 
 const noServer = null
@@ -89,5 +89,36 @@ describe('resolveTheme', () => {
   it('follow-t3 normalises the t3code alias', () => {
     const settings = { ...DEFAULT_SETTINGS, theme: 'follow-t3' }
     expect(resolveTheme(settings, { theme: 't3code', appearance: '' })).toBe('t3-code')
+  })
+})
+
+describe('followT3Note', () => {
+  it('shows fallback message when serverTheme is null', () => {
+    const note = followT3Note(null)
+    expect(note).toContain('no theme set')
+    expect(note).toContain('Even')
+    expect(note).toContain('Set one in T3')
+  })
+
+  it('shows fallback message when serverTheme.theme is empty', () => {
+    const note = followT3Note({ theme: '', appearance: 'dark' })
+    expect(note).toContain('no theme set')
+    expect(note).toContain('Even')
+  })
+
+  it('shows "Following T3: <label>" when server has a theme', () => {
+    expect(followT3Note({ theme: 'grove', appearance: 'dark' })).toBe('Following T3: Grove')
+    expect(followT3Note({ theme: 't3-code', appearance: 'light' })).toBe('Following T3: T3 Code')
+    expect(followT3Note({ theme: 'ocean', appearance: '' })).toBe('Following T3: Ocean')
+  })
+
+  it('normalises the t3code alias in the note', () => {
+    expect(followT3Note({ theme: 't3code', appearance: '' })).toBe('Following T3: T3 Code')
+  })
+
+  it('falls back to Even label for unknown server theme ids', () => {
+    const note = followT3Note({ theme: 'nope', appearance: '' })
+    // Unknown themes resolve to Even (DEFAULT_THEME_ID), so "Following T3: Even".
+    expect(note).toBe('Following T3: Even')
   })
 })

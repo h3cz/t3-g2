@@ -88,7 +88,7 @@ export const THEME_DEFS: ThemeDef[] = [
     id: 'even',
     label: 'Even',
     swatchLight: '#232323',
-    swatchDark: '#ffffff',
+    swatchDark: '#eeeeee',
     light: mk(
       '#eeeeee', '#ffffff', '#f6f6f6', '#e4e4e4',
       '#e4e4e4', '#eeeeee',
@@ -97,13 +97,15 @@ export const THEME_DEFS: ThemeDef[] = [
       '#4bb956', '#ff453a',
       '#b91c1c',
     ),
+    // Dark: neutral Even app palette (#232323 bg / #2e2e2e surface / #3e3e3e raised).
+    // Accent is light (#eeeeee) with dark text on it, matching the Even app's selection colour.
     dark: mk(
-      '#0c0a07', '#161310', '#1e1a16', '#28221a',
-      '#28221a', '#1e1a16',
-      '#f0ebe3', '#8a7f72', '#0c0a07',
-      '#ffffff',
-      '#26a69a', '#ef5350',
-      '#f87171',
+      '#232323', '#2e2e2e', '#3a3a3a', '#3e3e3e',
+      '#3e3e3e', '#3a3a3a',
+      '#eeeeee', '#969696', '#232323',
+      '#eeeeee',
+      '#26a69a', '#ff453a',
+      '#ff6961',
     ),
   },
   {

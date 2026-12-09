@@ -2,6 +2,7 @@ import { Select } from 'even-toolkit/web/select'
 import type { Fleet, FleetState } from '../../fleet'
 import { APPEARANCES, CLOCKS, DENSITIES, LIST_FIELDS, type Appearance, type ClockFormat, type Density, type ListField } from '../../settings'
 import { THEME_DEFS } from '../../themes'
+import { followT3Note } from '../themeResolve'
 import { Row, Section, ToggleRow } from '../ui'
 
 const toggleField = (fields: ListField[], field: ListField, on: boolean): ListField[] =>
@@ -82,6 +83,7 @@ function ThemePicker({ currentTheme, currentAppearance, onTheme }: {
 /** How the glasses look: how much fits, the clock, and what the thread list shows. */
 export function DisplayTab({ fleet, state }: { fleet: Fleet; state: FleetState }) {
   const s = state.settings
+  const t3Note = s.theme === 'follow-t3' ? followT3Note(state.serverTheme) : null
   return (
     <>
       <Section label="Phone appearance">
@@ -91,6 +93,15 @@ export function DisplayTab({ fleet, state }: { fleet: Fleet; state: FleetState }
             currentAppearance={s.appearance}
             onTheme={theme => void fleet.updateSettings({ theme })}
           />
+          {t3Note && (
+            <p
+              role="status"
+              aria-live="polite"
+              className="mt-1 px-1 text-[13px] text-text-dim"
+            >
+              {t3Note}
+            </p>
+          )}
         </div>
         <Row label="Appearance">
           <Select
