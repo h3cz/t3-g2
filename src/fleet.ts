@@ -38,6 +38,8 @@ export interface FleetState {
   others: PinnedThread[]
   settings: NewThreadSettings
   notice: string | null
+  /** Server-side default theme, populated lazily from the first live machine. Null until fetched. */
+  serverTheme: { theme: string; appearance: string } | null
 }
 
 type Listener = (state: FleetState) => void
@@ -50,7 +52,7 @@ const DEMO_KEY = 't3g2.demo'
 
 /** Every paired T3 server, merged into one pinned list, plus the defaults for starting new threads. */
 export class Fleet {
-  state: FleetState = { phase: 'loading', machines: [], defaultMachineId: null, threads: [], others: [], settings: DEFAULT_SETTINGS, notice: null }
+  state: FleetState = { phase: 'loading', machines: [], defaultMachineId: null, threads: [], others: [], settings: DEFAULT_SETTINGS, notice: null, serverTheme: null }
   private machines = new Map<string, Machine>()
   private listeners = new Set<Listener>()
   private openHandler: OpenHandler | null = null
@@ -312,8 +314,29 @@ export class Fleet {
         })),
       }
       for (const listener of this.listeners) listener(this.state)
+      // Lazily fetch the server's default theme from the first live machine.
+      void this.refreshServerTheme()
     }
     if (immediate) { clearTimeout(this.flush); run(); return }
     this.flush ??= setTimeout(run, 150)
+  }
+
+  /** Fetches the server-wide default theme from the first live machine (once per live machine). */
+  private serverThemeFetching = new Set<string>()
+  private async refreshServerTheme() {
+    const live = [...this.machines.values()].find(m => m.link === 'live')
+    if (!live || this.serverThemeFetching.has(live.id)) return
+    this.serverThemeFetching.add(live.id)
+    try {
+      const cfg = await live.config()
+      const next = { theme: cfg.defaultTheme, appearance: cfg.defaultAppearance }
+      const cur = this.state.serverTheme
+      if (cur?.theme !== next.theme || cur?.appearance !== next.appearance) {
+        this.state = { ...this.state, serverTheme: next }
+        for (const listener of this.listeners) listener(this.state)
+      }
+    } catch { /* silent — Follow T3 falls back to 'even' */ } finally {
+      this.serverThemeFetching.delete(live.id)
+    }
   }
 }

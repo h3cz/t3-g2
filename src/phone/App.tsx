@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { StatusDot } from 'even-toolkit/web/status-dot'
 import type { Fleet, FleetState } from '../fleet'
+import { getThemeDef, resolveServerThemeId } from '../themes'
 import { AlertsTab } from './tabs/AlertsTab'
 import { DisplayTab } from './tabs/DisplayTab'
 import { MachinesTab } from './tabs/MachinesTab'
@@ -11,6 +12,44 @@ import { AboutLicences, REPO_URL, useScrollFocusedIntoView, type Toast } from '.
 import { useSwipeTabs } from './swipe'
 
 export { REPO_URL }
+
+/** Resolve the effective theme id, handling 'follow-t3' by falling back to serverTheme. */
+function resolveTheme(settings: FleetState['settings'], serverTheme: FleetState['serverTheme']): string {
+  if (settings.theme === 'follow-t3') {
+    return resolveServerThemeId(serverTheme?.theme ?? '')
+  }
+  return settings.theme
+}
+
+/** Resolve appearance → 'light' | 'dark', using system media query for 'system'. */
+function resolveMode(appearance: FleetState['settings']['appearance'], serverTheme: FleetState['serverTheme'], effectiveTheme: string): 'light' | 'dark' {
+  let mode = appearance
+  if (mode === 'system' && effectiveTheme === 'follow-t3') {
+    // Shouldn't happen (follow-t3 is resolved before here), but be safe
+    mode = 'system'
+  }
+  if (mode === 'system') {
+    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+  }
+  if (mode === 'dark') return 'dark'
+  // For 'follow-t3' effective theme, the server may also specify an appearance.
+  if (appearance === 'system' && serverTheme?.appearance === 'dark') return 'dark'
+  if (appearance === 'system' && serverTheme?.appearance === 'light') return 'light'
+  return 'light'
+}
+
+/** Apply data-theme / data-theme-mode to <html> and update meta[name=theme-color]. */
+function applyTheme(settings: FleetState['settings'], serverTheme: FleetState['serverTheme']) {
+  const themeId = resolveTheme(settings, serverTheme)
+  const mode = resolveMode(settings.appearance, serverTheme, settings.theme)
+  const html = document.documentElement
+  html.setAttribute('data-theme', themeId)
+  html.setAttribute('data-theme-mode', mode)
+  // Update the browser chrome color to match the theme background.
+  const def = getThemeDef(themeId)
+  const bg = mode === 'dark' ? def.dark.bg : def.light.bg
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', bg)
+}
 
 const TABS = [
   { id: 'threads', label: 'Threads' },
@@ -38,6 +77,16 @@ export function App({ fleet }: { fleet: Fleet }) {
   const state = useFleet(fleet)
   const prompt = useSyncExternalStore(listener => fleet.subscribePrompt(listener), () => fleet.phonePrompt)
   useScrollFocusedIntoView()
+
+  // Apply theme tokens to <html> whenever settings or serverTheme change, and on OS dark-mode changes.
+  useEffect(() => {
+    applyTheme(state.settings, state.serverTheme)
+    if (state.settings.appearance !== 'system') return
+    const mq = window.matchMedia('(prefers-color-scheme: dark)')
+    const handler = () => applyTheme(state.settings, state.serverTheme)
+    mq.addEventListener('change', handler)
+    return () => mq.removeEventListener('change', handler)
+  }, [state.settings.theme, state.settings.appearance, state.serverTheme])
 
   const paired = state.machines.length > 0
   const [saved, setSaved] = useState<TabId>(readTab)

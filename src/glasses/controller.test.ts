@@ -115,6 +115,7 @@ function setup(sendDelay = 3) {
     others: [],
     settings: { ...DEFAULT_SETTINGS, sendDelay },
     notice: null,
+    serverTheme: null,
   }
   const fleet = lenient({
     state,
@@ -470,7 +471,7 @@ describe('picking the machine and project on the compose screen, with a held voi
   const config = (instanceId: string, slugs: string[], fallback: string): Promise<ServerConfig> => Promise.resolve({
     models: slugs.map(slug => ({ instanceId, provider: instanceId, slug, name: slug })),
     defaultModel: { instanceId, model: fallback },
-    defaultRuntimeMode: null,
+    defaultRuntimeMode: null, defaultTheme: '', defaultAppearance: '',
   })
 
   it('a swipe while the send is held sends it, and does not change the machine first', async () => {
@@ -1388,7 +1389,7 @@ describe('pictures in a thread', () => {
     it('Ask council is offered when the machine has Claude and Codex, and asks both: answers A and B', async () => {
       const both = Promise.resolve<ServerConfig>({
         models: [{ instanceId: 'claudeAgent', provider: 'Claude', slug: 'opus', name: 'Opus' }, { instanceId: 'codex', provider: 'Codex', slug: 'gpt', name: 'GPT' }],
-        defaultModel: { instanceId: 'claudeAgent', model: 'opus' }, defaultRuntimeMode: null,
+        defaultModel: { instanceId: 'claudeAgent', model: 'opus' }, defaultRuntimeMode: null, defaultTheme: '', defaultAppearance: '',
       })
       const { g, reply } = await onPicture(both)
       await pick(g, 'Ask council (A/B)')
@@ -1503,7 +1504,7 @@ describe('Generate picture: a spoken brief, a Codex thread, and the picture open
   }
   const CODEX = Promise.resolve<ServerConfig>({
     models: [{ instanceId: 'claudeAgent', provider: 'Claude', slug: 'opus', name: 'Opus' }, { instanceId: 'codex', provider: 'Codex', slug: 'gpt-img', name: 'GPT' }],
-    defaultModel: { instanceId: 'claudeAgent', model: 'opus' }, defaultRuntimeMode: null,
+    defaultModel: { instanceId: 'claudeAgent', model: 'opus' }, defaultRuntimeMode: null, defaultTheme: '', defaultAppearance: '',
   })
   const replied = (text: string): ThreadLive => ({
     ...emptyLive(), sequence: 2,
@@ -1586,7 +1587,7 @@ describe('Generate picture: a spoken brief, a Codex thread, and the picture open
   })
 
   it('with Glasses mode off the prompt leaves it out, and without a Codex model the saved model is used', async () => {
-    const { g } = await onList(Promise.resolve<ServerConfig>({ models: [{ instanceId: 'claudeAgent', provider: 'Claude', slug: 'opus', name: 'Opus' }], defaultModel: { instanceId: 'claudeAgent', model: 'opus' }, defaultRuntimeMode: null }))
+    const { g } = await onList(Promise.resolve<ServerConfig>({ models: [{ instanceId: 'claudeAgent', provider: 'Claude', slug: 'opus', name: 'Opus' }], defaultModel: { instanceId: 'claudeAgent', model: 'opus' }, defaultRuntimeMode: null, defaultTheme: '', defaultAppearance: '' }))
     g.state.settings = { ...g.state.settings, generateGlassesMode: false }
     await brief(g)
     const input = g.launch.mock.calls[0][1] as unknown as { text: string; settings: { instanceId: string; model: string } }

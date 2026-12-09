@@ -304,7 +304,7 @@ export class DemoMachine extends Machine {
   }
   override config(): Promise<ServerConfig> {
     const model = this.showcase ? 'claude-sonnet-5-5' : 'demo-model'
-    return Promise.resolve({ models: [{ instanceId: 'demo', provider: this.showcase ? 'Claude' : 'Demo', slug: model, name: this.showcase ? 'Claude Sonnet 5.5' : 'Demo model' }], defaultModel: { instanceId: 'demo', model }, defaultRuntimeMode: 'full-access' })
+    return Promise.resolve({ models: [{ instanceId: 'demo', provider: this.showcase ? 'Claude' : 'Demo', slug: model, name: this.showcase ? 'Claude Sonnet 5.5' : 'Demo model' }], defaultModel: { instanceId: 'demo', model }, defaultRuntimeMode: 'full-access', defaultTheme: '', defaultAppearance: '' })
   }
 
   private changed() { this.onChange() }

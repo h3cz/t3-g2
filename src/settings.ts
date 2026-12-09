@@ -1,8 +1,14 @@
 import { DEFAULT_SEND_DELAY, normalizeSendDelay } from './audio/hold'
 import { DEFAULT_VOICE_PROMPT, OLD_VOICE_PROMPTS } from './config'
+import { THEME_IDS, DEFAULT_THEME_ID } from './themes'
 import type { Store } from './t3/session'
 
 export type RuntimeMode = 'approval-required' | 'auto-accept-edits' | 'auto' | 'full-access'
+
+/** Phone UI theme: one of the built-in theme ids, or 'follow-t3' to use the server's default. */
+export type ThemeId = string
+/** Phone UI appearance mode. 'system' follows the OS setting. */
+export type Appearance = 'system' | 'light' | 'dark'
 
 /** Where new threads are created and how they run. Edited on the phone, never on the glasses. */
 export interface NewThreadSettings {
@@ -39,6 +45,10 @@ export interface NewThreadSettings {
   generateMachine: string
   /** Ask generated pictures to suit the glasses: black background, thick bright lines, 2:1, high contrast. */
   generateGlassesMode: boolean
+  /** Phone UI color theme. One of the built-in ids (e.g. 'even', 't3-code'), or 'follow-t3'. */
+  theme: ThemeId
+  /** Phone UI appearance mode: follow the OS ('system'), always light, or always dark. */
+  appearance: Appearance
 }
 
 /** Short alerts across the glasses header. Each is optional. */
@@ -189,6 +199,23 @@ export const CLOCKS: Array<{ value: ClockFormat; label: string }> = [
   { value: 'off', label: 'Hidden' },
 ]
 
+export const THEMES: Array<{ value: string; label: string }> = [
+  { value: 'even', label: 'Even' },
+  { value: 't3-code', label: 'T3 Code' },
+  { value: 't3-chat', label: 'T3 Chat' },
+  { value: 'grove', label: 'Grove' },
+  { value: 'ocean', label: 'Ocean' },
+  { value: 'ember', label: 'Ember' },
+  { value: 'iris', label: 'Iris' },
+  { value: 'follow-t3', label: 'Follow T3' },
+]
+
+export const APPEARANCES: Array<{ value: Appearance; label: string }> = [
+  { value: 'system', label: 'System' },
+  { value: 'light', label: 'Light' },
+  { value: 'dark', label: 'Dark' },
+]
+
 export const DENSITIES: Array<{ value: Density; label: string }> = [
   { value: 'comfortable', label: 'Comfortable' },
   { value: 'compact', label: 'Compact' },
@@ -224,6 +251,8 @@ export const DEFAULT_SETTINGS: NewThreadSettings = {
   perModelLimits: true,
   generateMachine: '',
   generateGlassesMode: true,
+  theme: DEFAULT_THEME_ID,
+  appearance: 'system',
 }
 
 const KEY = 't3g2.settings'
@@ -255,6 +284,8 @@ export function normalizeSettings(raw: unknown): NewThreadSettings {
     perModelLimits: typeof o.perModelLimits === 'boolean' ? o.perModelLimits : true,
     generateMachine: text(o.generateMachine, ''),
     generateGlassesMode: typeof o.generateGlassesMode === 'boolean' ? o.generateGlassesMode : true,
+    theme: (typeof o.theme === 'string' && (THEME_IDS.includes(o.theme) || o.theme === 'follow-t3')) ? o.theme : DEFAULT_THEME_ID,
+    appearance: APPEARANCES.some(a => a.value === o.appearance) ? (o.appearance as Appearance) : 'system',
   }
 }
 

@@ -16,7 +16,7 @@ describe('projectOn', () => {
 })
 
 describe('modelOffered', () => {
-  const config = { models: [{ instanceId: 'claude', provider: 'claude', slug: 'beta-model', name: 'beta-model' }], defaultModel: null, defaultRuntimeMode: null }
+  const config = { models: [{ instanceId: 'claude', provider: 'claude', slug: 'beta-model', name: 'beta-model' }], defaultModel: null, defaultRuntimeMode: null, defaultTheme: '', defaultAppearance: '' }
   it('is unknown without the machine config', () => {
     expect(modelOffered({ instanceId: 'claude', model: 'alpha-model' }, null)).toBeNull()
   })

@@ -102,7 +102,7 @@ describe('when the thread has answered', () => {
 
 describe('the council', () => {
   const config = (models: Array<[string, string, string]>, defaultModel: ServerConfig['defaultModel'] = null): ServerConfig => ({
-    models: models.map(([instanceId, provider, slug]) => ({ instanceId, provider, slug, name: slug })), defaultModel, defaultRuntimeMode: null,
+    models: models.map(([instanceId, provider, slug]) => ({ instanceId, provider, slug, name: slug })), defaultModel, defaultRuntimeMode: null, defaultTheme: '', defaultAppearance: '',
   })
 
   it('asks one Claude and one Codex model, preferring the server default', () => {

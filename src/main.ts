@@ -1,7 +1,26 @@
 import { readBootHash } from './boot'
-import { DEFAULT_SETTINGS } from './settings'
+import { DEFAULT_SETTINGS, normalizeSettings } from './settings'
+import { getThemeDef, resolveServerThemeId } from './themes'
 import './phone/theme.css'
 import { resolveNet } from './net'
+
+// Apply the saved theme before the first React render to avoid a flash of the default Even look.
+;(function applyInitialTheme() {
+  try {
+    const KEY = 't3g2.settings'
+    const raw = localStorage.getItem(KEY)
+    const settings = normalizeSettings(raw ? JSON.parse(raw) : null)
+    const themeId = settings.theme === 'follow-t3' ? resolveServerThemeId('') : settings.theme
+    const mode: 'light' | 'dark' = settings.appearance === 'dark' ? 'dark'
+      : settings.appearance === 'light' ? 'light'
+      : window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+    document.documentElement.setAttribute('data-theme', themeId)
+    document.documentElement.setAttribute('data-theme-mode', mode)
+    const def = getThemeDef(themeId)
+    const bg = mode === 'dark' ? def.dark.bg : def.light.bg
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', bg)
+  } catch { /* storage unavailable – keep default Even light */ }
+})()
 
 // Capture the browser transports before the SDK replaces them.
 const net = resolveNet()

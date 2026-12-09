@@ -39,7 +39,7 @@ describe('the model it generates with', () => {
   const config = (models: Array<[string, string, string]>, def?: [string, string]): ServerConfig => ({
     models: models.map(([instanceId, provider, slug]) => ({ instanceId, provider, slug, name: slug })),
     defaultModel: def ? { instanceId: def[0], model: def[1] } : null,
-    defaultRuntimeMode: null,
+    defaultRuntimeMode: null, defaultTheme: '', defaultAppearance: '',
   })
 
   it('is a Codex model: the default when it is one, else the first', () => {
