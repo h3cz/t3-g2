@@ -74,6 +74,10 @@ New pages prefer a machine labelled NAS or server. Internal cleanup and dependen
 
 Pick a phone theme: Even (matches your glasses), T3 Code, T3 Chat, Grove, Ocean, Ember, or Iris — each with light and dark variants. Set appearance to Light, Dark, or System. Choose Follow T3 to inherit the theme your server uses.
 
+## Release notes (0.1.39)
+
+Theme fixes: switch thumbs are visible in every dark theme, error text meets contrast standards, theme labels are no longer dimmed, no flash on startup, Follow T3 now tracks server appearance changes and the system appearance correctly.
+
 ## Reviewer notes
 
 The app needs a T3 Code server to connect to. To review without one, tap on the first screen ("Tap to try the demo"). The demo has sample threads, including one that is working live, one waiting for approval, and one asking two questions. Everything works with the glasses and ring alone: swipe to move, tap to open or choose, hold to record, double tap to go back. Double tap on the list exits.
