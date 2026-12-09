@@ -14,6 +14,18 @@ It runs as an Even Hub app on your phone and talks straight to your own T3 serve
 | **A page made by a thread, with a chart** | **Scheduled tasks** | |
 | ![A thread page](assets/screenshots/page.png) | ![Tasks](assets/screenshots/tasks.png) | |
 
+## See it
+
+| Voice message countdown | Answering a question |
+|---|---|
+| ![Voice countdown](docs/media/voice-countdown.gif) | ![Answering a question](docs/media/question-answer.gif) |
+| **Switching pages** | **Opening a picture** |
+| ![Switching pages](docs/media/switch-pages.gif) | ![Opening a picture](docs/media/open-picture.gif) |
+
+Phone — Display tab (seven themes):
+
+![Display tab with themes](docs/media/phone-display-tab.png)
+
 ## On the glasses
 
 The glasses have pages. Tap, then hold, to open the menu and switch; double tap goes back to the page they open on. Dots at the top right show which page you are on. Choose which pages to show, and which one to open on, on the phone.

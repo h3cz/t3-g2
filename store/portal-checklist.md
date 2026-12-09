@@ -148,6 +148,27 @@ G2 for T3 Code is an open-source Even Hub client for T3 Code (the open-source AI
 
 ---
 
+## Screenshots (576×288, from the Even Hub simulator)
+
+Cover image: `store/screenshots/2-live-thread.png` (live thread activity)
+
+1. `1-list.png` — pinned threads with live status
+2. `2-live-thread.png` — a thread working, with the live activity line
+3. `3-question.png` — answering an agent's question
+4. `4-multi-select.png` — a multi-select answer
+5. `5-answered.png` — the answer in the thread and the agent's reply
+6. `6-dashboard.png` — dashboard: needs-you, running agents, machines, spend, limits
+7. `7-usage.png` — usage across all Claude and Codex accounts: how many are free, what resets first
+8. `8-thread-page.png` — a page a thread made, with a chart, kept up to date
+9. `9-chats.png` — every other open chat
+10. `10-usage-accounts.png` — each account's limits and when it comes back
+11. `11-tasks.png` — scheduled tasks, run or pause from the glasses
+12. `12-image-line.png` — an image attached to a reply shown as a tappable line
+13. `13-image-fullscreen.png` — the image full screen on the glasses
+14. `14-quick-replies.png` — the quick replies menu
+
+---
+
 ## Checklist
 
 - [x] Name verified against app.json (other agent sets app.json `name` field to "G2 for T3 Code")
@@ -163,5 +184,5 @@ G2 for T3 Code is an open-source Even Hub client for T3 Code (the open-source AI
 - [x] Tailscale requirement stated in About
 - [x] Reviewer notes explain demo navigation and *.ts.net whitelist
 - [x] Feature claims verified against README/src: threads, dashboard, usage, tasks, pages, alerts, quick replies, images, themes ✓
-- [ ] Screenshots regenerated (separate task)
+- [x] Screenshots regenerated (14 shots from Even Hub simulator, 576x288, demo mode)
 - [ ] Icon updated to generic glyph (separate task — requires 24×24 PNG asset work)

@@ -22,6 +22,9 @@
 9. `9-chats.png`: every other open chat
 10. `10-usage-accounts.png`: each account's limits and when it comes back
 11. `11-tasks.png`: scheduled tasks, run or pause from the glasses
+12. `12-image-line.png`: an image attached to a reply shown as a tappable line
+13. `13-image-fullscreen.png`: the image full screen on the glasses
+14. `14-quick-replies.png`: the quick replies menu (send, suggestions, canned replies)
 
 **Icon (24×24, monochrome):** `assets/icon.png`
 
