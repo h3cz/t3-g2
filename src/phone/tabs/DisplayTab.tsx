@@ -31,7 +31,7 @@ function ThemeSwatch({ themeId, label, accentLight, accentDark, selected, mode, 
       aria-pressed={selected}
       aria-label={`Theme: ${label}`}
       onClick={onClick}
-      className="flex flex-col items-center gap-1 cursor-pointer p-1"
+      className="group flex flex-col items-center gap-1 cursor-pointer p-1"
     >
       {/* Dim the decorative swatch only — labels must stay at full contrast. */}
       <span

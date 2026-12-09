@@ -56,7 +56,7 @@ export function Toggle({ checked, onChange, label }: { checked: boolean; onChang
       onClick={() => onChange(!checked)}
       className={`relative h-6 w-10 shrink-0 cursor-pointer transition-colors duration-200 ${checked ? 'bg-accent' : 'bg-surface-lighter'}`}
     >
-      <span className={`absolute top-1 left-1 h-4 w-4 bg-text-highlight transition-transform duration-200 ${checked ? 'translate-x-4' : ''}`} />
+      <span className={`absolute top-1 left-1 h-4 w-4 transition-colors transition-transform duration-200 ${checked ? 'bg-text-highlight translate-x-4' : 'bg-text'}`} />
     </button>
   )
 }
