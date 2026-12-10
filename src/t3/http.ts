@@ -5,6 +5,20 @@ import type { ShellSnapshot, ThreadBounded } from './types'
 
 const PROTOCOL = { 'x-t3-orchestration-protocol': '2' }
 
+const FETCH_TIMEOUT_MS = 8_000
+
+/**
+ * Returns an AbortSignal that fires after `ms` milliseconds.
+ * Falls back to a manual AbortController for WebView runtimes that do not implement
+ * AbortSignal.timeout (some older Android system WebViews).
+ */
+function fetchTimeout(ms = FETCH_TIMEOUT_MS): AbortSignal {
+  if (typeof AbortSignal.timeout === 'function') return AbortSignal.timeout(ms)
+  const ctrl = new AbortController()
+  setTimeout(() => ctrl.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), ms)
+  return ctrl.signal
+}
+
 export class AuthError extends Error {
   constructor(message = 'Session expired. Pair again.') {
     super(message)
@@ -50,7 +64,7 @@ export async function exchangePairing(net: Net, target: PairingTarget, label: st
 export async function fetchShell(net: Net, session: Session): Promise<ShellSnapshot> {
   const response = await net.fetch(
     `${session.origin}/api/orchestration/shell?omitIdleSubagents=1&omitOlderSettled=1`,
-    { headers: headers(session) },
+    { headers: headers(session), signal: fetchTimeout() },
   )
   return json<ShellSnapshot>(response)
 }
@@ -58,7 +72,7 @@ export async function fetchShell(net: Net, session: Session): Promise<ShellSnaps
 export async function fetchThread(net: Net, session: Session, threadId: string): Promise<ThreadBounded> {
   const response = await net.fetch(
     `${session.origin}/api/orchestration/threads/${encodeURIComponent(threadId)}/bounded?compactTurnItems=1&dedupeBodies=1&compactIds=1`,
-    { headers: headers(session) },
+    { headers: headers(session), signal: fetchTimeout() },
   )
   return json<ThreadBounded>(response)
 }
@@ -68,6 +82,7 @@ export async function mintSocketTicket(net: Net, session: Session): Promise<stri
     method: 'POST',
     headers: headers(session, { 'content-type': 'application/json' }),
     body: '{}',
+    signal: fetchTimeout(),
   })
   return (await json<{ ticket: string }>(response)).ticket
 }
@@ -117,7 +132,7 @@ export interface Descriptor {
 export async function fetchDescriptor(net: Net, origin: string, timeoutMs = 0): Promise<Descriptor> {
   let response: Response
   try {
-    response = await net.fetch(`${origin}/.well-known/t3/environment`, timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : undefined)
+    response = await net.fetch(`${origin}/.well-known/t3/environment`, timeoutMs ? { signal: fetchTimeout(timeoutMs) } : undefined)
   } catch (cause) {
     throw new Error(
       'Could not reach that address. Use the Tailscale HTTPS address of a running T3 Code server your phone can reach (for example machine.your-tailnet.ts.net).',

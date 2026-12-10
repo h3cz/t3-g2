@@ -116,6 +116,7 @@ function setup(sendDelay = 3) {
     settings: { ...DEFAULT_SETTINGS, sendDelay },
     notice: null,
     serverTheme: null,
+    syncing: false,
   }
   const fleet = lenient({
     state,

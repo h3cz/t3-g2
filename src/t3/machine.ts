@@ -19,6 +19,7 @@ import { openStream, type StreamHandle } from './stream'
 import type { PinnedThread, ThreadStatus } from './types'
 import { fetchShell } from './http'
 import { fromSnapshot as shellFromSnapshot } from './shellStore'
+import type { ShellSnapshot } from './types'
 
 export interface MachineRecord {
   id: string
@@ -55,6 +56,8 @@ interface Watched {
 const FALLBACK_POLL_MS = 10_000
 const THREAD_FALLBACK_POLL_MS = 4_000
 const STREAM_GRACE_MS = 8_000
+/** Config cache is re-validated at most once per 10 min on reconnect; always on explicit request. */
+const CONFIG_CACHE_TTL_MS = 10 * 60_000
 /** How long each part of the dashboard and usage data stays fresh. */
 const INSIGHT_TTL: Record<keyof Insights, number> = { host: 15_000, limits: 60_000, scheduled: 60_000, usage: 120_000 }
 
@@ -67,7 +70,10 @@ export class Machine {
   private fallback: ReturnType<typeof setInterval> | undefined
   private lastLive = 0
   private firstSnapshot = true
+  /** True until the first live data (poll or stream snapshot) has arrived. */
+  private firstLive = true
   private configCache: Promise<ServerConfig> | null = null
+  private configCacheClearedAt = 0
   private watched = new Map<string, Watched>()
   insights: Insights = emptyInsights()
   private insightAt: Partial<Record<keyof Insights, number>> = {}
@@ -75,9 +81,25 @@ export class Machine {
   constructor(
     private readonly net: Net,
     readonly record: MachineRecord,
-    protected readonly onChange: () => void,
+    protected readonly onChange: (immediate?: boolean) => void,
     private readonly onAuthLost: (id: string) => void,
+    /** Called after every shell state change with the new shell and whether it came from a snapshot. */
+    private readonly onShellUpdate?: (shell: ShellState, fromSnapshot: boolean) => void,
   ) {}
+
+  /**
+   * Pre-populates the shell with cached data before start() is called, so the first render shows
+   * something immediately. The machine is still in 'connecting' state; firstLive remains true.
+   */
+  loadCachedShell(snapshot: ShellSnapshot): void {
+    this.shell = shellFromSnapshot(snapshot)
+  }
+
+  /** Forces the config cache to expire. Called when the user re-selects Follow T3. */
+  invalidateConfigCache(): void {
+    this.configCache = null
+    this.configCacheClearedAt = 0
+  }
 
   get id() { return this.record.id }
 
@@ -87,6 +109,7 @@ export class Machine {
 
   start() {
     this.stop()
+    this.firstLive = true
     this.stream = openStream<ShellItem>({
       net: this.net,
       session: this.session,
@@ -94,21 +117,28 @@ export class Machine {
       payload: () => ({ omitIdleSubagents: true, omitOlderSettled: true }),
       onItem: item => {
         // The first snapshot on a (re)connection is authoritative; keep the old view until it lands.
-        if (item.kind === 'snapshot' && item.snapshot && this.firstSnapshot) {
+        const wasSnapshot = item.kind === 'snapshot' && !!item.snapshot && this.firstSnapshot
+        if (wasSnapshot) {
           this.firstSnapshot = false
-          this.shell = shellFromSnapshot(item.snapshot)
+          this.shell = shellFromSnapshot(item.snapshot!)
         } else this.shell = applyShellItem(this.shell, item)
         this.error = null
-        this.onChange()
+        const immediate = this.firstLive
+        if (this.firstLive) this.firstLive = false
+        this.onShellUpdate?.(this.shell, wasSnapshot)
+        this.onChange(immediate)
       },
       onState: state => {
         this.link = state
         if (state !== 'live') this.firstSnapshot = true
         if (state === 'live') {
           this.lastLive = Date.now()
-          // Invalidate the config cache on reconnect so Follow T3 picks up any
-          // server-side theme changes that happened while the stream was down.
-          this.configCache = null
+          // Invalidate the config cache on reconnect at most once per CONFIG_CACHE_TTL_MS, so a
+          // brief flap does not spam the server.getConfig endpoint.
+          if (Date.now() - this.configCacheClearedAt > CONFIG_CACHE_TTL_MS) {
+            this.configCache = null
+            this.configCacheClearedAt = Date.now()
+          }
         }
         this.onChange()
       },
@@ -134,11 +164,15 @@ export class Machine {
     try {
       this.shell = shellFromSnapshot(await fetchShell(this.net, this.session))
       this.error = null
+      const immediate = this.firstLive
+      if (this.firstLive) this.firstLive = false
+      this.onShellUpdate?.(this.shell, true)
+      this.onChange(immediate)
     } catch (error) {
       if (error instanceof AuthError) return this.onAuthLost(this.id)
       this.error = error instanceof Error ? error.message : 'Could not reach this server.'
+      this.onChange()
     }
-    this.onChange()
   }
 
   pinned(): PinnedThread[] {

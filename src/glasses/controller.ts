@@ -743,6 +743,7 @@ export class GlassesController {
     const warnings = [
       overBudget(spent, budget) ? `$ ${money(spent ?? 0)} of $${budget}` : '',
       offline.length ? `${MARK.done} ${offline.length === 1 ? offline[0].label : `${offline.length} machines`} offline` : '',
+      this.fleet.state.syncing ? `${MARK.idle} syncing` : '',
     ].filter(Boolean)
     const dots = this.pages.length > 1 ? pageDots(this.pages, this.page ?? '') : ''
     const time = formatClock(new Date(), this.fleet.state.settings.clock)

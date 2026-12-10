@@ -9,7 +9,9 @@ import { DEMO_ID, DEMO_PAGE_THREAD, DemoMachine } from './t3/demo'
 import { Machine, type LinkState, type MachineRecord } from './t3/machine'
 import { parsePairing } from './t3/pairing'
 import { sessionExpired, type Store } from './t3/session'
-import type { PinnedThread } from './t3/types'
+import { deserializeShell, serializeShell, shellCacheKey } from './t3/shellCache'
+import type { ShellState } from './t3/shellStore'
+import type { PinnedThread, ShellSnapshot } from './t3/types'
 
 export interface MachineView {
   id: string
@@ -40,6 +42,8 @@ export interface FleetState {
   notice: string | null
   /** Server-side default theme, populated lazily from the first live machine. Null until fetched. */
   serverTheme: { theme: string; appearance: string } | null
+  /** True while at least one machine is showing cached (pre-connection) threads. */
+  syncing: boolean
 }
 
 type Listener = (state: FleetState) => void
@@ -50,9 +54,14 @@ const MACHINES_KEY = 't3g2.machines'
 const DEFAULT_KEY = 't3g2.defaultMachine'
 const DEMO_KEY = 't3g2.demo'
 
+/** How often a machine's shell may be written to the cache (wall-clock). */
+const SHELL_CACHE_THROTTLE_MS = 10_000
+/** How long after first render before refreshServerTheme is allowed to run. */
+const SERVER_THEME_DELAY_MS = 3_000
+
 /** Every paired T3 server, merged into one pinned list, plus the defaults for starting new threads. */
 export class Fleet {
-  state: FleetState = { phase: 'loading', machines: [], defaultMachineId: null, threads: [], others: [], settings: DEFAULT_SETTINGS, notice: null, serverTheme: null }
+  state: FleetState = { phase: 'loading', machines: [], defaultMachineId: null, threads: [], others: [], settings: DEFAULT_SETTINGS, notice: null, serverTheme: null, syncing: false }
   private machines = new Map<string, Machine>()
   private listeners = new Set<Listener>()
   private openHandler: OpenHandler | null = null
@@ -60,6 +69,13 @@ export class Fleet {
   phonePrompt: string | null = null
   private promptListeners = new Set<() => void>()
   private flush: ReturnType<typeof setTimeout> | undefined
+  /** Machine ids that are currently showing cached (pre-connection) threads. */
+  private syncingMachines = new Set<string>()
+  /** Timestamp of the first recompute(true) call — used to gate refreshServerTheme. */
+  private firstPaint = 0
+  /** Per-machine shell cache save state: when it was last saved and any pending throttle timer. */
+  private shellCacheSaveAt = new Map<string, number>()
+  private shellCacheSaveTimer = new Map<string, ReturnType<typeof setTimeout>>()
 
   constructor(
     private readonly net: Net,
@@ -103,15 +119,24 @@ export class Fleet {
   }
 
   async init() {
-    const settings = await loadSettings(this.store)
+    // E: read the fixed keys in parallel (settings uses its own helper but reads the same store).
+    const [settings, machinesRaw, defaultMachineId, demo] = await Promise.all([
+      loadSettings(this.store),
+      this.store.get(MACHINES_KEY),
+      this.store.get(DEFAULT_KEY),
+      this.store.get(DEMO_KEY),
+    ])
     let records: MachineRecord[] = []
-    try { records = JSON.parse((await this.store.get(MACHINES_KEY)) ?? '[]') } catch { records = [] }
+    try { records = JSON.parse(machinesRaw ?? '[]') } catch { records = [] }
     const expired = records.filter(r => sessionExpired(r.session))
     records = records.filter(r => !sessionExpired(r.session))
-    const defaultMachineId = await this.store.get(DEFAULT_KEY)
     this.state = { ...this.state, settings, defaultMachineId, notice: expired.length ? `${expired.map(r => r.label).join(', ')}: session expired. Pair again.` : null }
-    for (const record of records) this.attach(record)
-    const demo = await this.store.get(DEMO_KEY)
+    // Load each machine's cached shell in parallel, then attach with the cache pre-loaded.
+    const cacheRaws = await Promise.all(records.map(r => this.store.get(shellCacheKey(r.id))))
+    for (let i = 0; i < records.length; i++) {
+      const cached = deserializeShell(cacheRaws[i], records[i].session.origin)
+      this.attach(records[i], cached ?? undefined)
+    }
     if (demo) this.attachDemo(demo === 'showcase')
     if (expired.length) await this.persist()
     this.recompute(true)
@@ -148,10 +173,25 @@ export class Fleet {
     return machine ? diagnose(this.net, machine.session) : Promise.resolve([])
   }
 
-  private attach(record: MachineRecord) {
+  private attach(record: MachineRecord, cachedShell?: ShellSnapshot) {
     this.machines.get(record.id)?.stop()
-    const machine = new Machine(this.net, record, () => this.recompute(), id => void this.authLost(id))
-    this.machines.set(record.id, machine)
+    const id = record.id
+    const machine = new Machine(
+      this.net,
+      record,
+      (immediate?: boolean) => {
+        // B: first live data triggers an immediate recompute; subsequent updates use the debounce.
+        if (immediate && this.syncingMachines.has(id)) this.syncingMachines.delete(id)
+        this.recompute(immediate)
+      },
+      machineId => void this.authLost(machineId),
+      (shell, fromSnapshot) => this.onShellUpdate(id, record.session.origin, shell, fromSnapshot),
+    )
+    if (cachedShell) {
+      machine.loadCachedShell(cachedShell)
+      this.syncingMachines.add(id)
+    }
+    this.machines.set(id, machine)
     machine.start()
   }
 
@@ -208,6 +248,12 @@ export class Fleet {
     if (id === DEMO_ID) await this.store.remove(DEMO_KEY)
     this.machines.get(id)?.stop()
     this.machines.delete(id)
+    this.syncingMachines.delete(id)
+    // Clear the shell cache so a re-paired machine never shows stale data from a previous session.
+    if (id !== DEMO_ID) void this.store.remove(shellCacheKey(id))
+    clearTimeout(this.shellCacheSaveTimer.get(id))
+    this.shellCacheSaveTimer.delete(id)
+    this.shellCacheSaveAt.delete(id)
     if (this.state.defaultMachineId === id) this.state = { ...this.state, defaultMachineId: this.machines.keys().next().value ?? null }
     await this.persist()
     this.recompute(true)
@@ -286,6 +332,10 @@ export class Fleet {
     const settings = { ...this.state.settings, ...patch }
     this.state = { ...this.state, settings }
     await saveSettings(this.store, settings)
+    // D: when the user (re)selects Follow T3, force-refresh the server theme immediately.
+    if (patch.theme === 'follow-t3') {
+      for (const m of this.machines.values()) m.invalidateConfigCache()
+    }
     this.recompute(true)
   }
 
@@ -299,6 +349,7 @@ export class Fleet {
   private recompute(immediate = false) {
     const run = () => {
       this.flush = undefined
+      if (!this.firstPaint) this.firstPaint = Date.now()
       const machines = [...this.machines.values()]
       const threads = askingFirst(machines.flatMap(m => m.pinned()))
       const pageThreads = new Set(this.state.settings.threadPages.map(p => p.id))
@@ -308,6 +359,7 @@ export class Fleet {
         phase: this.state.phase === 'loading' && !immediate ? 'loading' : machines.length ? 'ready' : 'unpaired',
         threads,
         others,
+        syncing: this.syncingMachines.size > 0,
         machines: machines.map(m => ({
           id: m.id, label: m.record.label, host: new URL(m.session.origin).host, link: m.link, error: m.error,
           canOperate: canOperate(m.session), threadCount: m.pinned().length,
@@ -322,12 +374,39 @@ export class Fleet {
   }
 
   /**
+   * Called by each machine after every shell change. Throttles writes to the cache so incremental
+   * stream events do not hammer storage, but always saves immediately on the first snapshot.
+   */
+  private onShellUpdate(machineId: string, origin: string, shell: ShellState, fromSnapshot: boolean): void {
+    if (machineId === DEMO_ID) return
+    const save = () => {
+      this.shellCacheSaveAt.set(machineId, Date.now())
+      void this.store.set(shellCacheKey(machineId), serializeShell(shell, origin))
+    }
+    const lastSave = this.shellCacheSaveAt.get(machineId) ?? 0
+    const elapsed = Date.now() - lastSave
+    clearTimeout(this.shellCacheSaveTimer.get(machineId))
+    if (fromSnapshot || elapsed >= SHELL_CACHE_THROTTLE_MS) {
+      save()
+    } else {
+      const delay = SHELL_CACHE_THROTTLE_MS - elapsed
+      this.shellCacheSaveTimer.set(machineId, setTimeout(save, delay))
+    }
+  }
+
+  /**
    * Fetches the server-wide default theme from the first live non-demo machine.
+   * Only runs when settings.theme === 'follow-t3' and not before ~3 s after first paint.
    * Clears serverTheme when no live non-demo machine is available.
    * Validates post-await that the machine is still live before applying the result.
    */
   private serverThemeFetching = new Set<string>()
   private async refreshServerTheme() {
+    // D: only relevant when the user has Follow T3 selected.
+    if (this.state.settings.theme !== 'follow-t3') return
+    // D: don't fire until ~3 s after first paint so it does not compete with the initial data fetch.
+    if (!this.firstPaint || Date.now() - this.firstPaint < SERVER_THEME_DELAY_MS) return
+
     const live = [...this.machines.values()].find(m => m.link === 'live' && m.id !== DEMO_ID)
     if (!live) {
       // No live non-demo machine → clear any stale serverTheme.

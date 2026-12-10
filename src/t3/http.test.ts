@@ -1,6 +1,62 @@
 ﻿import { describe, expect, it, vi } from 'vitest'
-import { fetchDescriptor, uploadAttachment, uploadUrl } from './http'
+import { fetchDescriptor, fetchShell, fetchThread, mintSocketTicket, uploadAttachment, uploadUrl } from './http'
 import type { Net } from '../net'
+
+const SESSION = { origin: 'https://mac.tail.ts.net', accessToken: 'tok', expiresAt: Date.now() + 1_000_000, scope: '' }
+
+// ---------------------------------------------------------------------------
+// C) Timeout: fetchShell / fetchThread / mintSocketTicket all carry a signal
+// ---------------------------------------------------------------------------
+
+describe('fetch timeout signals', () => {
+  const makeNet = (captureInit: (init: RequestInit | undefined) => void): Net => ({
+    fetch: async (_url: string, init?: RequestInit) => { captureInit(init); return new Response(JSON.stringify({ threads: [], projects: [] }), { status: 200, headers: { 'content-type': 'application/json' } }) },
+  } as unknown as Net)
+
+  it('fetchShell passes an AbortSignal to net.fetch', async () => {
+    let captured: RequestInit | undefined
+    const net = makeNet(init => { captured = init })
+    await fetchShell(net, SESSION)
+    expect(captured?.signal).toBeDefined()
+    expect(captured?.signal).toBeInstanceOf(AbortSignal)
+  })
+
+  it('fetchThread passes an AbortSignal to net.fetch', async () => {
+    let captured: RequestInit | undefined
+    const threadNet: Net = {
+      fetch: async (_url: string, init?: RequestInit) => { captured = init; return new Response(JSON.stringify({ snapshotSequence: 1, projection: { messages: [], visibleTurnItems: [] } }), { status: 200, headers: { 'content-type': 'application/json' } }) },
+    } as unknown as Net
+    await fetchThread(threadNet, SESSION, 'thread-1')
+    expect(captured?.signal).toBeDefined()
+    expect(captured?.signal).toBeInstanceOf(AbortSignal)
+  })
+
+  it('mintSocketTicket passes an AbortSignal to net.fetch', async () => {
+    let captured: RequestInit | undefined
+    const ticketNet: Net = {
+      fetch: async (_url: string, init?: RequestInit) => { captured = init; return new Response(JSON.stringify({ ticket: 'tkt' }), { status: 200, headers: { 'content-type': 'application/json' } }) },
+    } as unknown as Net
+    await mintSocketTicket(ticketNet, SESSION)
+    expect(captured?.signal).toBeDefined()
+    expect(captured?.signal).toBeInstanceOf(AbortSignal)
+  })
+
+  it('falls back gracefully when AbortSignal.timeout is unavailable', async () => {
+    // Temporarily remove AbortSignal.timeout to simulate an older WebView.
+    const original = AbortSignal.timeout
+    // @ts-expect-error intentionally removing for test
+    delete AbortSignal.timeout
+    try {
+      let captured: RequestInit | undefined
+      const net = makeNet(init => { captured = init })
+      await fetchShell(net, SESSION)
+      expect(captured?.signal).toBeDefined()
+      expect(captured?.signal).toBeInstanceOf(AbortSignal)
+    } finally {
+      AbortSignal.timeout = original
+    }
+  })
+})
 
 describe('uploadUrl', () => {
   const origin = 'https://mac.tail.ts.net'
