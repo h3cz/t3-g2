@@ -77,30 +77,13 @@ test('warm start: cached threads appear before the server responds', async ({ pa
   await page.addInitScript(installFakeBridge)
 
   // Pre-populate storage to simulate a returning user.
+  // installFakeBridge runs first and exposes window.__glasses.storage, which the bridge's
+  // getLocalStorage handler reads. Writing here (in a later addInitScript, same order guarantee)
+  // is enough — no bridge-setter intercept needed.
   await page.addInitScript(([machines, defaultMachine, cachedShell, cacheKey]: string[]) => {
-    // Wait for installFakeBridge to run first; it sets window.__glasses.
-    // addInitScript scripts run in order, so this is safe.
-    const orig = window.flutter_inappwebview
-    Object.defineProperty(window, 'flutter_inappwebview', {
-      get() { return orig },
-      set(bridge) {
-        // Intercept the bridge and seed storage before the app reads it.
-        const wrapped = {
-          ...bridge,
-          callHandler: async (name: string, message: string) => {
-            const { method, data } = JSON.parse(message) as { method: string; data: { key?: string } }
-            if (method === 'getLocalStorage') {
-              if (data.key === 't3g2.machines') return machines
-              if (data.key === 't3g2.defaultMachine') return defaultMachine
-              if (data.key === cacheKey) return cachedShell
-            }
-            return bridge.callHandler(name, message)
-          },
-        }
-        Object.defineProperty(window, 'flutter_inappwebview', { value: wrapped, writable: true, configurable: true })
-      },
-      configurable: true,
-    })
+    window.__glasses.storage['t3g2.machines'] = machines
+    window.__glasses.storage['t3g2.defaultMachine'] = defaultMachine
+    window.__glasses.storage[cacheKey] = cachedShell
   }, [machineRecord(), MACHINE_ID, cachedShellJson(), `t3g2.sc.${MACHINE_ID}`] as string[])
 
   await page.goto('/')
@@ -108,10 +91,19 @@ test('warm start: cached threads appear before the server responds', async ({ pa
   // The page should show cached threads well before the 2 s server delay.
   await expect(page.getByText('Cached task from last session')).toBeVisible({ timeout: 1_200 })
 
-  // Syncing indicator should be shown while the cache is active.
-  await expect(page.getByText('syncing', { exact: false })).toBeVisible({ timeout: 1_200 })
+  // Syncing indicator should be shown in the glasses header while the cache is active.
+  // The header is sent through the bridge (not the DOM), so we poll window.__glasses.text['head'].
+  // fitWidth() may truncate "syncing" to "syn…" on a narrow display; match / syn/ which
+  // is present in both the full ("○ syncing") and truncated ("○ syn…") forms.
+  await expect.poll(
+    () => page.evaluate(() => window.__glasses.text['head'] ?? ''),
+    { timeout: 1_200, message: 'glasses header should contain the syncing indicator' },
+  ).toMatch(/ syn/)
 
   // After the server responds, the live thread should appear and syncing should clear.
   await expect(page.getByText('Live task from server')).toBeVisible({ timeout: 5_000 })
-  await expect(page.getByText('syncing', { exact: false })).not.toBeVisible({ timeout: 5_000 })
+  await expect.poll(
+    () => page.evaluate(() => window.__glasses.text['head'] ?? ''),
+    { timeout: 5_000, message: 'glasses header should no longer contain the syncing indicator' },
+  ).not.toMatch(/ syn/)
 })
