@@ -98,6 +98,10 @@ Theme fixes: switch thumbs are visible in every dark theme, error text meets con
 
 Even theme now matches the Even app's dark look: neutral charcoal tones, natural rounded corners. Follow T3 now shows a note when your server has no theme set.
 
+## Release notes (0.1.42)
+
+Faster startup — your thread list appears instantly from the last session while it refreshes; offline machines no longer hold things up.
+
 ## Release notes (0.1.41)
 
 First public-ready build: clearer first screen and pairing errors, double tap exits on the first screen, new name and icon, phone themes.
