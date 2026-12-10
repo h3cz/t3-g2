@@ -35,7 +35,7 @@ export function deserializeShell(raw: string | null, sessionOrigin: string): She
   if (!raw) return null
   try {
     const cached = JSON.parse(raw) as Partial<CachedPayload>
-    if (cached.origin !== sessionOrigin || !Array.isArray(cached.threads)) return null
+    if (cached.origin !== sessionOrigin || !Array.isArray(cached.threads) || !Array.isArray(cached.projects ?? [])) return null
     // Restore the stripped field so callers can use the result directly with fromSnapshot().
     const threads = cached.threads.map(t => ({ pendingRuntimeRequest: null, ...t }))
     return { threads: threads as never, projects: (cached.projects ?? []) as never }
